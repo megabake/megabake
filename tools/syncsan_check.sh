@@ -32,7 +32,7 @@ cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1)
 [ "$cap" = "9.0" ] || echo "WARNING: compute capability $cap; the attention tests skip themselves off SM90." >&2
 
 if ! "$PY" -c "import syncsan" 2>/dev/null; then
-  SPEC="${SYNCSAN_SRC:-git+https://github.com/ShreshthRajan/syncsan.git}"
+  SPEC="${SYNCSAN_SRC:-syncsan>=0.11.0}"
   if command -v uv >/dev/null; then uv pip install --python "$PY" "$SPEC"; else "$PY" -m pip install "$SPEC"; fi
 fi
 SYNCSAN="$(dirname "$PY")/syncsan"
