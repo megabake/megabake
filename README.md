@@ -95,7 +95,7 @@ bash tools/syncsan_check.sh tests/gpu/test_task29_transformer_block.py
 ADVERSARIAL=1 bash tools/syncsan_check.sh        # rerun with racy loads handed the value before the racing write
 ```
 
-It needs an SM90 GPU and, for syncsan's one-time build, `nvcc` and `cmake>=3.29`. The tests run 20-100x slower than
+It needs an SM90 GPU and, for syncsan's one-time build, `nvcc` and `cmake>=3.29`. The tests run much slower than
 natively, and the stall watchdog's timeout is raised to 600 s (`MEGABAKE_STALL_TIMEOUT_S`) so the slowdown doesn't trip
 it. What a clean run means: in the executions the tests ran, every pair of conflicting accesses in the kernel (the
 grid barrier, the split-context statistics exchange of decode attention, the KV-cache append, the TMA ring) is ordered
