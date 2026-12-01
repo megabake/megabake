@@ -45,7 +45,10 @@ export MEGABAKE_STALL_TIMEOUT_S="${MEGABAKE_STALL_TIMEOUT_S:-600}"
 check() {   # name, extra env...
   local name=$1; shift
   echo "==> syncsan ($name): ${TESTS[*]}"
-  env "$@" "$SYNCSAN" run --exitcode 1 --kernel "$KERNEL" -- "$PY" -m pytest -x -q -p no:cacheprovider "${TESTS[@]}" \
+  # test_task26_repeated_mixed_body_resident_bindings counts CUDA events with torch.profiler, which sees none while
+  # NVBit instruments the process (CUPTI and NVBit don't combine), so it is left out
+  env "$@" "$SYNCSAN" run --exitcode 1 --kernel "$KERNEL" -- "$PY" -m pytest -q -p no:cacheprovider \
+    --deselect tests/gpu/test_task26_attention.py::test_task26_repeated_mixed_body_resident_bindings "${TESTS[@]}" \
     > "$OUT/$name.log" 2>&1
   local rc=$?
   local pairs; pairs=$(grep -c "syncsan: RACE" "$OUT/$name.log")
