@@ -110,12 +110,15 @@ bash tools/syncsan_check.sh tests/gpu/test_task29_transformer_block.py
 ADVERSARIAL=1 bash tools/syncsan_check.sh        # rerun with racy loads handed the value before the racing write
 ```
 
-It needs an SM90 GPU and, for syncsan's one-time build, `nvcc` and `cmake>=3.29`. The tests run much slower than
-natively, and the stall watchdog's timeout is raised to 600 s (`MEGABAKE_STALL_TIMEOUT_S`) so the slowdown doesn't trip
-it. What a clean run means: in the executions the tests ran, every pair of conflicting accesses in the kernel (the
-grid barrier, the split-context statistics exchange of decode attention, the KV-cache append, the TMA ring) is ordered
-by the synchronization the kernel performs. Under `ADVERSARIAL=1` the tests' exact comparisons (`atol=0`) fail when a
-reported race can change the output. Logs go to `artifacts/syncsan_<time>/`.
+For a recurring check, run `bash tools/syncsan_check.sh` in the prepared checkout on a trusted SM90 worker
+when the attention or decode kernel changes. Keep this separate from performance measurements. The runner raises
+`MEGABAKE_STALL_TIMEOUT_S` to 600 seconds by default to account for the instrumentation overhead. The first build
+needs `nvcc` and `cmake>=3.29`.
+
+If pytest passes but the detector confirms no launches, the script exits with 2. If only part of the run was checked,
+it prints a warning. Set `STRICT_COVERAGE=1` to make that warning fail a passing test too. Inspect
+`artifacts/syncsan_<time>/report.log` for the launch count and any unchecked accesses. A zero report count applies
+only to the accesses the detector checked.
 
 ## Environment setup
 
