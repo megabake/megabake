@@ -840,7 +840,14 @@ def _lower_body_phase(
         runner_id = len(bodies.runner_id_by_key)
         bodies.runner_id_by_key[runner_key] = runner_id
         bodies.representative_phases.append(phase)
-        if phase.index in ex.argmax_folds or phase.index in bodies.split_k_contractions:
+        if (
+            phase.index in ex.argmax_folds
+            or phase.index in bodies.split_k_contractions
+            or (
+                phase.body.provider == "contraction"
+                and getattr(generated, "phase_counters", 0) > 0
+            )
+        ):
             extra_kind = "argmax_or_split_k"
         elif phase.index in counted.wait_blocks or (
             phase.index in counted.publish_bases and is_self_publishing(phase.body)

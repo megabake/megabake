@@ -679,22 +679,55 @@ def _emit_direct_ldg_loads(
     rows: int,
     element: str,
     load_expr_fn: Callable[[int, str], str],
+    row_guard_fn: Callable[[int], str | None] | None = None,
 ) -> list[str]:
     out: list[str] = []
-    for st in range(steps):
-        for v in range(vectors):
-            col0 = st * step_elements + v * 256
-            column = f"{col0} + lane * 8"
-            need_guard = col0 + 256 > reduction
-            if need_guard:
-                for r in range(rows):
+    use_row_guard = row_guard_fn is not None and rows * steps * vectors <= 12
+    unguarded = [
+        r for r in range(rows) if not use_row_guard or row_guard_fn(r) is None
+    ]
+    guarded = [
+        (r, cond)
+        for r in range(rows)
+        if use_row_guard and (cond := row_guard_fn(r))
+    ]
+    if unguarded:
+        for st in range(steps):
+            for v in range(vectors):
+                col0 = st * step_elements + v * 256
+                column = f"{col0} + lane * 8"
+                need_guard = col0 + 256 > reduction
+                if need_guard:
+                    for r in unguarded:
+                        out.append(
+                            f"{indent}wreg_{st}_{v}_{r} = cute.make_rmem_tensor(cute.make_layout(8), {element}).load()"
+                        )
+                    out.append(f"{indent}if {column} < {reduction}:")
+                ld_ind = indent + "    " if need_guard else indent
+                for r in unguarded:
+                    out.append(f"{ld_ind}wreg_{st}_{v}_{r} = {load_expr_fn(r, column)}.load()")
+    for r, cond in guarded:
+        for st in range(steps):
+            for v in range(vectors):
+                placeholder = (
+                    f"wreg_{st}_{v}_{unguarded[0]}"
+                    if unguarded
+                    else f"cute.make_rmem_tensor(cute.make_layout(8), {element}).load()"
+                )
+                out.append(f"{indent}wreg_{st}_{v}_{r} = {placeholder}")
+        out.append(f"{indent}if {cond}:")
+        for st in range(steps):
+            for v in range(vectors):
+                col0 = st * step_elements + v * 256
+                column = f"{col0} + lane * 8"
+                need_guard = col0 + 256 > reduction
+                if need_guard:
+                    out.append(f"{indent}    if {column} < {reduction}:")
                     out.append(
-                        f"{indent}wreg_{st}_{v}_{r} = cute.make_rmem_tensor(cute.make_layout(8), {element}).load()"
+                        f"{indent}        wreg_{st}_{v}_{r} = {load_expr_fn(r, column)}.load()"
                     )
-                out.append(f"{indent}if {column} < {reduction}:")
-            ld_ind = indent + "    " if need_guard else indent
-            for r in range(rows):
-                out.append(f"{ld_ind}wreg_{st}_{v}_{r} = {load_expr_fn(r, column)}.load()")
+                else:
+                    out.append(f"{indent}    wreg_{st}_{v}_{r} = {load_expr_fn(r, column)}.load()")
     return out
 
 
@@ -1083,6 +1116,7 @@ def _emit_balanced_1wave_body(
             load_expr_fn=lambda r, col: gvec(
                 "w_base", f"row_{r} * {row_stride} + cutlass.Int64({col})"
             ),
+            row_guard_fn=row_guard,
         )
     else:
         lines += _emit_stage_ring_prime(issue, plan.stages, plan.steps, "    ")
@@ -1277,6 +1311,11 @@ def _emit_multipass_body(
 
     pass_r = plan.rows_per_warp
     slots = pass_r * plan.ways * plan.vectors
+    dynamic_tail = plan.dynamic_tail_bulk_waves > 0
+    columns_per_tile = plan.columns_per_tile
+    total_tiles = -(-total_cols // columns_per_tile)
+    exact_tiles = total_cols % columns_per_tile == 0
+    dyn_row_guard_none = dynamic_tail and exact_tiles
     gvec = lambda base, off: _gvec(element, base, off)
     svec = lambda off: _svec(element, off)
 
@@ -1304,9 +1343,26 @@ def _emit_multipass_body(
             ways=1 if num_sibs > 1 else plan.ways,
             slots=slots,
             threads=plan.threads,
-            row_guard_fn=lambda r: f"{prefix}valid_{r}",
+            row_guard_fn=(lambda _r: None)
+            if dyn_row_guard_none
+            else (lambda r: f"{prefix}valid_{r}"),
             copy_stmt_fn=_copy,
         )
+
+    def tile_rows(tile_expr: str, indent: str, prefix: str = "") -> list[str]:
+        out = [
+            f"{indent}{prefix}base_col = {tile_expr} * cutlass.Int32({columns_per_tile}) + warp * cutlass.Int32({pass_r})"
+        ]
+        for r in range(pass_r):
+            out.append(f"{indent}{prefix}col_{r} = {prefix}base_col + cutlass.Int32({r})")
+            if exact_tiles:
+                out.append(f"{indent}{prefix}row_{r} = cutlass.Int64({prefix}col_{r})")
+            else:
+                out.append(f"{indent}{prefix}valid_{r} = {prefix}col_{r} < cutlass.Int32({total_cols})")
+                out.append(f"{indent}{prefix}row_{r} = cutlass.Int64({prefix}col_{r})")
+                out.append(f"{indent}if not {prefix}valid_{r}:")
+                out.append(f"{indent}    {prefix}row_{r} = cutlass.Int64({total_cols - 1})")
+        return out
 
     def pass_rows(p_off_expr: str, indent: str, prefix: str = "") -> list[str]:
         out: list[str] = []
@@ -1341,10 +1397,13 @@ def _emit_multipass_body(
         if argmax_fused:
             out: list[str] = []
             for r in range(pass_r):
-                out.append(f"{ep_indent}if valid_{r}:")
-                out.extend(
-                    emit_argmax_post_key_update(ep_indent + "    ", f"col_{r}", f"acc0_{r}", post)
-                )
+                if dyn_row_guard_none:
+                    out.extend(emit_argmax_post_key_update(ep_indent, f"col_{r}", f"acc0_{r}", post))
+                else:
+                    out.append(f"{ep_indent}if valid_{r}:")
+                    out.extend(
+                        emit_argmax_post_key_update(ep_indent + "    ", f"col_{r}", f"acc0_{r}", post)
+                    )
             return out
         if num_sibs > 1:
             out = []
@@ -1371,29 +1430,45 @@ def _emit_multipass_body(
             post=post,
             col_expr_fn=lambda r: f"col_{r}",
             acc0_expr_fn=lambda r: f"acc0_{r}",
-            row_valid_fn=lambda r: f"valid_{r}",
+            row_valid_fn=(lambda _r: None) if dyn_row_guard_none else (lambda r: f"valid_{r}"),
             extra_bindings_fn=(
                 (lambda r: [f"accumulator_1 = acc1_{r}"]) if plan.is_paired else None
             ),
-            vec_guard="valid_0 and _out_vec_ok" if can_vec_store else None,
+            vec_guard=("_out_vec_ok" if dyn_row_guard_none else "valid_0 and _out_vec_ok")
+            if can_vec_store
+            else None,
             vec_base_col="col_0" if can_vec_store else None,
         )
 
-    lines = _cta_warp_partition(
-        total_cols // plan.vec_align,
-        plan.n_ctas,
-        plan.warps,
-        cta_var="cta_u",
-        cta_start="cta_u_start",
-        cnt_var="g_count",
-        row_start="g_start",
-        vec_align=plan.vec_align,
+    lines = (
+        []
+        if dynamic_tail
+        else _cta_warp_partition(
+            total_cols // plan.vec_align,
+            plan.n_ctas,
+            plan.warps,
+            cta_var="cta_u",
+            cta_start="cta_u_start",
+            cnt_var="g_count",
+            row_start="g_start",
+            vec_align=plan.vec_align,
+        )
     )
     if can_vec_store:
         lines.append(
             f"    _out_vec_ok = cute.arch.make_warp_uniform((output.iterator.toint() & cutlass.Int64({pass_r * 2 - 1})) == cutlass.Int64(0))"
         )
-    if continuous or preload_single:
+    min_r = (total_cols // plan.vec_align) // (plan.n_ctas * plan.warps) * plan.vec_align
+    mp_row_guard = (
+        (lambda r: f"valid_{r}" if r >= min_r else None)
+        if preload_single
+        else (lambda r: f"valid_{r}")
+    )
+    if dynamic_tail:
+        lines.append("    cur_tile = block")
+        lines += tile_rows("cur_tile", "    ")
+        lines += _emit_stage_ring_prime(issue, plan.stages, plan.steps, "    ")
+    elif continuous or preload_single:
         lines += pass_rows("cutlass.Int32(0)", "    ")
         if plan.direct_ldg:
             lines += _emit_direct_ldg_loads(
@@ -1407,6 +1482,7 @@ def _emit_multipass_body(
                 load_expr_fn=lambda r, col: gmem_vec_tensor(
                     element, f"row_addr_{r} + cutlass.Int64({col}) * 2", 8, align_bytes=16
                 ),
+                row_guard_fn=mp_row_guard,
             )
         else:
             lines += _emit_stage_ring_prime(issue, plan.stages, plan.steps, "    ")
@@ -1421,10 +1497,11 @@ def _emit_multipass_body(
             0, plan.reduction, plan.threads, plan.ring_elements, 0, plan.reduction, gvec, svec, indent="    "
         )
 
-    static_single = num_sibs > 1 and preload_single and plan.stages >= plan.steps and plan.steps <= 4
+    static_single = preload_single and plan.stages >= plan.steps and plan.steps <= 4
     if static_single:
         for r in range(pass_r):
-            lines.append(f"    acc0_{r} = cutlass.Float32(0.0)")
+            for way in range(plan.ways):
+                lines.append(f"    acc{way}_{r} = cutlass.Float32(0.0)")
         if plan.direct_ldg:
             lines += _emit_direct_ldg_dots(
                 "    ",
@@ -1436,7 +1513,7 @@ def _emit_multipass_body(
                 rows=pass_r,
                 ring_elements=plan.ring_elements,
                 svec=svec,
-                row_guard_fn=lambda r: f"valid_{r}",
+                row_guard_fn=mp_row_guard,
             )
         else:
             lines += _emit_cp_async_stage_loop(
@@ -1452,7 +1529,7 @@ def _emit_multipass_body(
                 k_tail=plan.k_tail,
                 ring_elements=plan.ring_elements,
                 rows=pass_r,
-                ways=1,
+                ways=plan.ways,
                 slots=slots,
                 threads=plan.threads,
                 issue_fn=issue,
@@ -1461,9 +1538,73 @@ def _emit_multipass_body(
             )
             if plan.stages > plan.steps:
                 lines.append("    cute.arch.cp_async_wait_group(0)")
-        lines += _emit_warp_reduce_lines("    ", pass_r, 1, row_guard_fn=lambda r: f"valid_{r}")
+        lines += _emit_warp_reduce_lines("    ", pass_r, plan.ways, row_guard_fn=lambda r: f"valid_{r}")
+        if turnstile_wait and epilogue_only_turnstile:
+            lines += _turnstile_wait_lines("    ")
         lines.append("    if lane == 0:")
         lines += emit_epilogue("        ")
+    elif dynamic_tail:
+        dyn_c_base = "counter_base + cutlass.Int32(1)" if argmax_fused else "counter_base"
+        dyn_row_guard = (lambda _r: None) if dyn_row_guard_none else (lambda r: f"valid_{r}")
+        lines.append(f"    tail_start = cutlass.Int32({plan.dynamic_tail_bulk_waves}) * workers")
+        lines.append(f"    dyn_c_base = {dyn_c_base}")
+        lines.append("    p_idx = cutlass.Int32(0)")
+        lines.append(f"    while cur_tile < cutlass.Int32({total_tiles}):")
+        lines += tile_rows("cur_tile", "        ")
+        lines.append("        next_tile = cur_tile + workers")
+        lines.append(
+            f"        if p_idx + cutlass.Int32(1) >= cutlass.Int32({plan.dynamic_tail_bulk_waves}):"
+        )
+        lines.append("            cute.arch.sync_threads()")
+        lines.append("            if thread == cutlass.Int32(0):")
+        lines.append(
+            "                dyn_smem[0] = tail_start + cute.arch.atomic_add("
+            "counters.iterator + dyn_c_base, cutlass.Int32(1), sem=\"relaxed\", scope=\"gpu\")"
+        )
+        lines.append("            cute.arch.sync_threads()")
+        lines.append("            next_tile = dyn_smem[0]")
+        lines += tile_rows("next_tile", "        ", prefix="next_")
+        for r in range(pass_r):
+            for way in range(plan.ways):
+                lines.append(f"        acc{way}_{r} = cutlass.Float32(0.0)")
+        lines += _emit_cp_async_stage_loop(
+            "        ",
+            element=element,
+            steps=plan.steps,
+            stages=plan.stages,
+            vectors=plan.vectors,
+            step_elements=plan.step_elements,
+            vec_stride=256,
+            lane_expr="lane",
+            reduction=plan.reduction,
+            k_tail=plan.k_tail,
+            ring_elements=plan.ring_elements,
+            rows=pass_r,
+            ways=plan.ways,
+            slots=slots,
+            threads=plan.threads,
+            issue_fn=issue,
+            row_guard_fn=dyn_row_guard,
+            next_issue_fn=lambda st, s, ind: issue(st, s, ind, prefix="next_"),
+            next_cond=f"next_tile < cutlass.Int32({total_tiles})",
+            static_continuous=plan.steps == plan.stages and plan.steps <= 4,
+        )
+        lines += _emit_warp_reduce_lines("        ", pass_r, plan.ways, row_guard_fn=dyn_row_guard)
+        if turnstile_wait and epilogue_only_turnstile:
+            lines.append("        if p_idx == cutlass.Int32(0):")
+            lines += _turnstile_wait_lines("            ")
+        lines.append("        if lane == 0:")
+        lines += emit_epilogue("            ")
+        lines.append("        cur_tile = next_tile")
+        lines.append("        p_idx = p_idx + cutlass.Int32(1)")
+        lines.append("    cute.arch.cp_async_wait_group(0)")
+        lines.append(
+            "    if split_arrive_is_last("
+            "counters, dyn_c_base + cutlass.Int32(1), workers, dyn_smem, "
+            "flag_index=cutlass.Int32(1), fence_gpu=False):"
+        )
+        lines.append("        split_reset_counter(counters, dyn_c_base)")
+        lines.append("        split_reset_counter(counters, dyn_c_base + cutlass.Int32(1))")
     else:
         lines.append(f"    for p_idx in cutlass.range(0, {plan.num_passes}, unroll=1):")
         lines.append(f"        p_off = p_idx * {pass_r}")
@@ -1522,7 +1663,16 @@ def _emit_multipass_body(
         if argmax_fused
         else ""
     )
-    ts_unpack = _epilogue_unpack(argmax_fused=argmax_fused, turnstile_wait=turnstile_wait)
+    dyn_smem_init = (
+        f"    dyn_smem = cute.make_tensor("
+        f"cute.recast_ptr(scratch.iterator + {plan.scratch_elements - 2}, dtype=cutlass.Int32), "
+        f"cute.make_layout(2))\n"
+        if dynamic_tail
+        else ""
+    )
+    ts_unpack = _epilogue_unpack(
+        argmax_fused=argmax_fused, split_k=dynamic_tail, turnstile_wait=turnstile_wait
+    )
     if num_sibs > 1:
         ptr_inits = "".join(
             f"    w_addr_{s} = tensor_bindings[{1 + 2 * s}].iterator.toint()\n"
@@ -1539,7 +1689,7 @@ def _emit_multipass_body(
         plan=plan,
         binding_type=binding_type,
         element=element,
-        pre_init=f"    x_base = tensor_bindings[{x_index}].iterator\n{ptr_inits}{norm_init}{ts_unpack}{argmax_init}",
+        pre_init=f"    x_base = tensor_bindings[{x_index}].iterator\n{ptr_inits}{norm_init}{dyn_smem_init}{ts_unpack}{argmax_init}",
         post_init="\n".join(lines) + f"\n{argmax_epilogue}",
     )
 

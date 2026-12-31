@@ -110,6 +110,7 @@ class WarpRowPlan:
     scratch_elements: int
     phase_floats: int
     phase_counters: int
+    dynamic_tail_bulk_waves: int = 0
 
 
 # --------------------------------------------------------------------------
@@ -657,14 +658,28 @@ def plan_grouped_warp_row_body(
         and steps <= 4
         and stages >= steps
         and pass_r <= 3
-        and not k_tail
+        and reduction % 8 == 0
     )
     ring_elements = 0 if direct_ldg else threads * stages * slots * 8
     x_elements = x_elements_for(reduction, vectors)
+    columns_per_tile = pass_r * warps
+    total_tiles = -(-total_cols // columns_per_tile)
+    dynamic_tail_bulk_waves = 0
+    if (
+        num_sibs == 1
+        and num_passes >= 8
+        and workers > 1
+        and total_tiles >= 8 * workers
+        and steps >= stages
+        and not direct_ldg
+    ):
+        cand_bulk = (total_tiles * 4 // 5) // workers
+        if cand_bulk >= 2 and total_tiles > cand_bulk * workers:
+            dynamic_tail_bulk_waves = cand_bulk
     scratch_elements = max(
         (ring_elements + x_elements) // 2 + (warps if norm is not None else 0),
         (warps + 1) * 2 if argmax_fused else 0,
-    )
+    ) + (2 if dynamic_tail_bulk_waves > 0 else 0)
     return WarpRowPlan(
         mode="balanced_multipass",
         threads=threads,
@@ -675,7 +690,7 @@ def plan_grouped_warp_row_body(
         is_paired=is_paired,
         ways=ways,
         rows_per_warp=pass_r,
-        columns_per_tile=pass_r * warps,
+        columns_per_tile=columns_per_tile,
         vectors=vectors,
         stages=stages,
         wpr=1,
@@ -696,7 +711,8 @@ def plan_grouped_warp_row_body(
         tile_count=workers,
         scratch_elements=scratch_elements,
         phase_floats=2 * max(1, workers) if argmax_fused else 0,
-        phase_counters=1 if argmax_fused else 0,
+        phase_counters=(1 if argmax_fused else 0) + (2 if dynamic_tail_bulk_waves > 0 else 0),
+        dynamic_tail_bulk_waves=dynamic_tail_bulk_waves,
     )
 
 
@@ -959,10 +975,15 @@ def plan_warp_row_body(
         and workers > 1
         and not publish_tile
         and not wait_block
-        and tiles > workers
-        and tiles % workers != 0
         and reduction <= warp_row_single_chunk_max(target)
-        and (is_paired or columns > workers * columns_per_tile)
+        and (
+            (
+                tiles > workers
+                and tiles % workers != 0
+                and (is_paired or columns > workers * columns_per_tile)
+            )
+            or (is_paired and 0 < tiles < workers and columns >= workers)
+        )
     ):
         return plan_grouped_warp_row_body(
             [program],
@@ -994,6 +1015,23 @@ def plan_warp_row_body(
             )
             else 1
         )
+        if (
+            eff_split_k == 1
+            and split_k == 1
+            and not wait_block
+            and norm is None
+            and columns <= workers // 2
+            and reduction >= 2048
+        ):
+            for cand_sk in (4, 2):
+                if (
+                    workers % cand_sk == 0
+                    and reduction % (cand_sk * 8) == 0
+                    and reduction // cand_sk >= 1024
+                    and columns <= workers // cand_sk
+                ):
+                    eff_split_k = cand_sk
+                    break
         n_ctas = workers // eff_split_k
         eff_red = reduction // eff_split_k
         max_r = -(-columns // (n_ctas * warps))

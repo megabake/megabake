@@ -617,6 +617,7 @@ class CudaRuntimeSession:
         index = {vid: pos for pos, vid in enumerate(graph.inputs)}
         index.update({vid: len(inputs) + 1 + pos for pos, vid in enumerate(outputs)})
         ws_ids = {b.value_id for b in self.plan.storage.bindings if b.storage_id in self.workspace}
+        ws_storage_ptr = self.workspace_base.untyped_storage().data_ptr()
 
         def locate(vid: str) -> tuple[int, int] | None:
             tensor = self.values.get(vid)
@@ -625,7 +626,11 @@ class CudaRuntimeSession:
             root_id = root_storage_id(graph.values, vid)
             pos = (
                 len(inputs)
-                if (vid in ws_ids or root_id in ws_ids)
+                if (
+                    vid in ws_ids
+                    or root_id in ws_ids
+                    or tensor.untyped_storage().data_ptr() == ws_storage_ptr
+                )
                 else index.get(vid, index.get(root_id))
             )
             if pos is None:

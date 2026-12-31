@@ -67,8 +67,9 @@ def plan_quack_turnstiles(
     rotations: dict[int, int],
     analyzer: PhysicalWorkspaceAnalyzer,
 ) -> TurnstileSyncPlan:
-    """Elide barriers between sole row-reduction (RMSNorm) intervals and reading
-    table-GEMM intervals using L0 atomic turnstiles."""
+    """Elide barriers between sole-interval producers (RMSNorm, single-output
+    table-GEMM, or attention) and reading table-GEMM intervals using L0 atomic
+    turnstiles so consumers preload weights ahead of the turnstile wait."""
     graph_vals = plan.graph.values if plan.graph is not None else {}
     workers = plan.launch.worker_count
 
@@ -76,136 +77,286 @@ def plan_quack_turnstiles(
     signals: dict[int, int] = {}
     waits: dict[int, int] = {}
     cleared: set[int] = set()
+    pre_body_wait: set[int] = set()
     num_ts = 0
     open_cleared_ends: list[int] = []
+    open_cleared_phases: list[set[int]] = []
 
-    for i, phase_i in enumerate(plan.phases):
-        if i + 1 >= len(plan.phases):
+    intervals = barrier_intervals(plan.phases)
+    for b_idx, cur_iv in enumerate(intervals):
+        if b_idx + 1 >= len(intervals) or plan.phases[cur_iv.end_pos].barrier is None:
             continue
-        is_sole = (i == 0 or plan.phases[i - 1].barrier is not None) and (
-            phase_i.barrier is not None
-        )
-        if not is_sole:
-            if phase_i.barrier is not None:
-                open_cleared_ends.clear()
+        active_cur = [
+            (pos_k, plan.phases[pos_k])
+            for pos_k in range(cur_iv.start_pos, cur_iv.end_pos + 1)
+            if phase_units.get(plan.phases[pos_k].index, 0) > 0
+        ]
+        non_recomp_cur = [(pos_k, p_k) for pos_k, p_k in active_cur if not p_k.recompute]
+        if len(non_recomp_cur) != 1 or any(
+            pos_r >= non_recomp_cur[0][0] for pos_r, p_r in active_cur if p_r.recompute
+        ):
+            open_cleared_ends.clear()
+            open_cleared_phases.clear()
             continue
+        sig_pos, phase_i = non_recomp_cur[0]
+        cur_phase_indices = {p_k.index for _, p_k in active_cur}
         units_i = phase_units.get(phase_i.index, 0)
+        sel_i = selected[phase_i.region_id]
         if (
             phase_i.recompute
             or phase_i.counted
-            or phase_i.body.provider != "generic"
-            or selected[phase_i.region_id].program.family != "reduction"
-            or not (0 < units_i <= workers)
+            or units_i <= 0
             or phase_i.index in partitions
         ):
             open_cleared_ends.clear()
+            open_cleared_phases.clear()
             continue
-        norm_out_vid = selected[phase_i.region_id].outputs[0]
-        norm_bnd = resolve_binding(bindings_by_value, norm_out_vid, phase_i.region_id, "output")
-        if norm_bnd is None:
+        is_norm_producer = (
+            phase_i.body.provider == "generic"
+            and sel_i.program.family == "reduction"
+            and units_i <= workers
+            and len(sel_i.outputs) == 1
+        )
+        dec_i = gemm_decisions.get(phase_i.index)
+        is_single_gemm_producer = (
+            dec_i is not None
+            and dec_i.splits == 1
+            and not dec_i.segment_tiles
+            and len(sel_i.outputs) == 1
+        )
+        is_grouped_gemm_producer = (
+            dec_i is not None and dec_i.splits == 1 and bool(dec_i.segment_tiles)
+        )
+        is_attn_producer = (
+            phase_i.body.provider in {"attention", "flash_decode"}
+            and len(sel_i.outputs) == 1
+        )
+        if not (
+            is_norm_producer
+            or is_single_gemm_producer
+            or is_grouped_gemm_producer
+            or is_attn_producer
+        ):
             open_cleared_ends.clear()
+            open_cleared_phases.clear()
             continue
-        norm_storage = _binding_root(graph_vals, norm_bnd)
-        norm_layout = binding_layout(plan, norm_bnd)
-        norm_elems = math.prod(norm_layout.shape) if norm_layout is not None else -1
-        norm_off = storage_offset_of(graph_vals, norm_bnd)
 
-        j = i + 1
-        while j < len(plan.phases) and plan.phases[j].barrier is None:
-            j += 1
-        active_next = [p for p in plan.phases[i + 1 : j + 1] if phase_units.get(p.index, 0) > 0]
+        nxt_iv = intervals[b_idx + 1]
+        active_next = [
+            plan.phases[pos_k]
+            for pos_k in range(nxt_iv.start_pos, nxt_iv.end_pos + 1)
+            if phase_units.get(plan.phases[pos_k].index, 0) > 0
+        ]
         if not active_next:
             open_cleared_ends.clear()
+            open_cleared_phases.clear()
             continue
 
-        gemm_readers: list[ScheduledPhase] = []
-        non_readers: list[ScheduledPhase] = []
-        for p in active_next:
-            dec_p = gemm_decisions.get(p.index)
-            if dec_p is not None and not p.recompute and p.index not in partitions:
-                prog_p = selected[p.region_id].program
-                a_vid = prog_p.loads[1].value_id if dec_p.swap_ab else prog_p.loads[0].value_id
-                b_vid = prog_p.loads[0].value_id if dec_p.swap_ab else prog_p.loads[1].value_id
-                c_vid = selected[p.region_id].outputs[0]
-                a_bnd = resolve_binding(bindings_by_value, a_vid, p.region_id, "input")
-                b_bnd = resolve_binding(bindings_by_value, b_vid, p.region_id, "input")
-                c_bnd = resolve_binding(bindings_by_value, c_vid, p.region_id, "output")
-                b_layout = binding_layout(plan, b_bnd)
+        if is_norm_producer or is_single_gemm_producer or is_attn_producer:
+            norm_out_vid = sel_i.outputs[0]
+            norm_bnd = resolve_binding(bindings_by_value, norm_out_vid, phase_i.region_id, "output")
+            if norm_bnd is not None:
+                norm_storage = _binding_root(graph_vals, norm_bnd)
+                norm_layout = binding_layout(plan, norm_bnd)
+                norm_elems = math.prod(norm_layout.shape) if norm_layout is not None else -1
+                norm_off = storage_offset_of(graph_vals, norm_bnd)
+
+                prod_write_ranges = analyzer.physical_write_ranges({phase_i.index})
+                open_write_ranges = (
+                    analyzer.physical_write_ranges(set().union(*open_cleared_phases))
+                    if open_cleared_phases
+                    else []
+                )
+                gemm_readers: list[ScheduledPhase] = []
+                non_readers: list[ScheduledPhase] = []
+                for p in active_next:
+                    dec_p = gemm_decisions.get(p.index)
+                    if dec_p is not None and not p.recompute and p.index not in partitions:
+                        prog_p = selected[p.region_id].program
+                        b_vid = (
+                            prog_p.loads[0].value_id if dec_p.swap_ab else prog_p.loads[1].value_id
+                        )
+                        b_bnd = resolve_binding(bindings_by_value, b_vid, p.region_id, "input")
+                        b_layout = binding_layout(plan, b_bnd)
+                        other_load_vids = tuple(
+                            ld.value_id for ld in prog_p.loads if ld.value_id != b_vid
+                        )
+                        pre_wait_load_vids = (
+                            tuple(ld.value_id for ld in prog_p.loads[1 : 3 if dec_p.paired else 2])
+                            if dec_p.swap_ab
+                            else (prog_p.loads[0].value_id,)
+                        )
+                        other_vids = other_load_vids + tuple(selected[p.region_id].outputs)
+                        other_bnds = tuple(
+                            resolve_binding(
+                                bindings_by_value,
+                                vid,
+                                p.region_id,
+                                "input" if pos_v < len(other_load_vids) else "output",
+                            )
+                            for pos_v, vid in enumerate(other_vids)
+                        )
+                        if (
+                            b_bnd is not None
+                            and _binding_root(graph_vals, b_bnd) == norm_storage
+                            and storage_offset_of(graph_vals, b_bnd) == norm_off
+                            and b_layout is not None
+                            and math.prod(b_layout.shape) == norm_elems
+                            and all(
+                                bnd is not None and _binding_root(graph_vals, bnd) != norm_storage
+                                for bnd in other_bnds
+                            )
+                            and not analyzer.ranges_overlap(
+                                analyzer.physical_ranges_for_values(other_vids), prod_write_ranges
+                            )
+                            and (
+                                not open_write_ranges
+                                or not analyzer.ranges_overlap(
+                                    analyzer.physical_ranges_for_values(pre_wait_load_vids),
+                                    open_write_ranges,
+                                )
+                            )
+                        ):
+                            gemm_readers.append(p)
+                            continue
+                    non_readers.append(p)
+
+                independent_ok = all(
+                    not any(
+                        root_storage_id(graph_vals, v) == norm_storage
+                        for v in (*selected[p.region_id].inputs, *selected[p.region_id].outputs)
+                    )
+                    for p in non_readers
+                )
+                non_reader_indices = {p.index for p in non_readers}
                 if (
-                    b_bnd is not None
-                    and a_bnd is not None
-                    and c_bnd is not None
-                    and _binding_root(graph_vals, b_bnd) == norm_storage
-                    and storage_offset_of(graph_vals, b_bnd) == norm_off
-                    and b_layout is not None
-                    and math.prod(b_layout.shape) == norm_elems
-                    and _binding_root(graph_vals, a_bnd) != norm_storage
-                    and _binding_root(graph_vals, c_bnd) != norm_storage
+                    gemm_readers
+                    and independent_ok
+                    and not _has_open_hazard(
+                        analyzer, open_cleared_ends, cur_iv.end_pos, non_reader_indices
+                    )
                 ):
-                    gemm_readers.append(p)
+                    num_ts += 1
+                    signals[sig_pos] = num_ts
+                    for p in gemm_readers:
+                        waits[p.index] = num_ts
+                    cleared.add(cur_iv.end_pos)
+                    edges.append(
+                        SyncEdge(
+                            ordinal=num_ts,
+                            signal_pos=sig_pos,
+                            waiter_phases=tuple(p.index for p in gemm_readers),
+                        )
+                    )
+                    gemm_units_sum = sum(phase_units.get(p.index, 0) for p in gemm_readers)
+                    free_ctas = workers - gemm_units_sum
+                    if is_norm_producer:
+                        if (
+                            not non_readers
+                            and 0 < gemm_units_sum
+                            and free_ctas > 0
+                            and -(-units_i // min(units_i, free_ctas)) <= 1
+                        ):
+                            cap_ctas = min(units_i, free_ctas)
+                            partitions[phase_i.index] = (cap_ctas, gemm_units_sum)
+                            rotations[sig_pos] = gemm_units_sum % workers
+                        elif (
+                            len(gemm_readers) == 1
+                            and gemm_units_sum > workers
+                            and (gemm_units_sum % workers) > 0
+                            and units_i <= workers - (gemm_units_sum % workers)
+                        ):
+                            rotations[sig_pos] = gemm_units_sum % workers
+                    elif (
+                        is_attn_producer
+                        and not non_readers
+                        and len(gemm_readers) == 1
+                        and 0 < units_i < workers
+                        and gemm_units_sum <= workers - units_i
+                        and gemm_readers[0].index not in partitions
+                    ):
+                        reader_pos = next(
+                            pos_k
+                            for pos_k in range(nxt_iv.start_pos, nxt_iv.end_pos + 1)
+                            if plan.phases[pos_k].index == gemm_readers[0].index
+                        )
+                        rotations[reader_pos] = (rotations.get(sig_pos, 0) + units_i) % workers
+
+                    if not non_readers and any(
+                        phase_units.get(p.index, 0) >= workers for p in gemm_readers
+                    ):
+                        open_cleared_ends.clear()
+                        open_cleared_phases.clear()
+                    else:
+                        open_cleared_ends.append(cur_iv.end_pos)
+                        open_cleared_phases.append(analyzer.expand_grouped_phases(cur_phase_indices))
                     continue
-            non_readers.append(p)
-        if not gemm_readers:
-            open_cleared_ends.clear()
-            continue
 
-        independent_ok = all(
-            not any(
-                root_storage_id(graph_vals, v) == norm_storage
-                for v in (*selected[p.region_id].inputs, *selected[p.region_id].outputs)
-            )
-            for p in non_readers
-        )
-        non_reader_indices = {p.index for p in non_readers}
-        if not independent_ok or _has_open_hazard(analyzer, open_cleared_ends, i, non_reader_indices):
-            open_cleared_ends.clear()
-            continue
-
-        num_ts += 1
-        signals[i] = num_ts
-        for p in gemm_readers:
-            waits[p.index] = num_ts
-        cleared.add(i)
-        edges.append(
-            SyncEdge(
-                ordinal=num_ts,
-                signal_pos=i,
-                waiter_phases=tuple(p.index for p in gemm_readers),
+        leading_recomp = 0
+        while (
+            leading_recomp < len(active_next)
+            and active_next[leading_recomp].recompute
+            and active_next[leading_recomp].body.provider == "generic"
+            and active_next[leading_recomp].index not in partitions
+        ):
+            leading_recomp += 1
+        recomp_prefix_ok = (
+            leading_recomp > 0
+            and leading_recomp < len(active_next)
+            and all(
+                not p.recompute
+                and not p.counted
+                and p.index not in partitions
+                and (
+                    p.index in gemm_decisions
+                    or p.body.provider in {"generic", "attention", "flash_decode"}
+                )
+                for p in active_next[leading_recomp:]
             )
         )
-        gemm_units_sum = sum(phase_units.get(p.index, 0) for p in gemm_readers)
-        free_ctas = workers - gemm_units_sum
-        if (
-            not non_readers
-            and 0 < gemm_units_sum
-            and free_ctas > 0
-            and -(-units_i // min(units_i, free_ctas)) <= 1
+        if recomp_prefix_ok or all(
+            not p.recompute
+            and not p.counted
+            and p.index not in partitions
+            and p.body.provider in {"generic", "attention", "flash_decode"}
+            for p in active_next
         ):
-            cap_ctas = min(units_i, free_ctas)
-            partitions[phase_i.index] = (cap_ctas, gemm_units_sum)
-            rotations[i] = gemm_units_sum % workers
-        elif (
-            len(gemm_readers) == 1
-            and gemm_units_sum > workers
-            and (gemm_units_sum % workers) > 0
-            and units_i <= workers - (gemm_units_sum % workers)
-        ):
-            rotations[i] = gemm_units_sum % workers
+            num_ts += 1
+            signals[sig_pos] = num_ts
+            for p in active_next:
+                waits[p.index] = num_ts
+                if not recomp_prefix_ok:
+                    pre_body_wait.add(p.index)
+            if recomp_prefix_ok:
+                pre_body_wait.add(active_next[0].index)
+                for p in active_next[leading_recomp:]:
+                    if p.index not in gemm_decisions:
+                        pre_body_wait.add(p.index)
+            cleared.add(cur_iv.end_pos)
+            edges.append(
+                SyncEdge(
+                    ordinal=num_ts,
+                    signal_pos=sig_pos,
+                    waiter_phases=tuple(p.index for p in active_next),
+                )
+            )
+            if any(phase_units.get(p.index, 0) >= workers for p in active_next):
+                open_cleared_ends.clear()
+                open_cleared_phases.clear()
+            else:
+                open_cleared_ends.append(cur_iv.end_pos)
+                open_cleared_phases.append(analyzer.expand_grouped_phases(cur_phase_indices))
+            continue
 
-        if (
-            not non_readers
-            and any(phase_units.get(p.index, 0) >= workers for p in gemm_readers)
-        ):
-            open_cleared_ends.clear()
-        else:
-            open_cleared_ends.append(i)
+        open_cleared_ends.clear()
+        open_cleared_phases.clear()
 
     return TurnstileSyncPlan(
         edges=tuple(edges),
         signals=signals,
         waits=waits,
         cleared_barriers=frozenset(cleared),
-        pre_body_wait_phases=frozenset(),
+        pre_body_wait_phases=frozenset(pre_body_wait),
         count=num_ts,
     )
 

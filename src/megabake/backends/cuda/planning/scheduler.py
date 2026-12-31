@@ -334,25 +334,6 @@ def _plan_gemm_phase_decision(
     q_choice: Any = None
     if supports_quack_modes and tuning is not None:
         q_choice = tuning.quack_choice_for(base_out_tiles, k_tiles, paired, add_to_output, False)
-        if q_choice is not None and swap_ab:
-            new_tm = (
-                int(q_choice.tile_m)
-                if (
-                    not paired
-                    and q_choice.tile_m in (64, 128)
-                    and columns % int(q_choice.tile_m) == 0
-                )
-                else tile[0]
-            )
-            new_tn = (
-                int(q_choice.tile_n)
-                if (q_choice.tile_n in (16, 32, 64) and q_choice.tile_n <= tile[1])
-                else tile[1]
-            )
-            if (new_tm, new_tn) != tile:
-                tile = (new_tm, new_tn)
-                out_tiles = -(-columns // tile[0]) * -(-rows // tile[1])
-                tiles_n = -(-rows // tile[1])
 
     token_rows_tile = tile[1] if swap_ab else tile[0]
     workers = plan.launch.worker_count
@@ -387,6 +368,26 @@ def _plan_gemm_phase_decision(
                 residual_add=False,
                 tiles_n=tiles_n,
             )
+
+    if q_choice is not None and swap_ab:
+        new_tm = (
+            int(q_choice.tile_m)
+            if (
+                not paired
+                and q_choice.tile_m in (64, 128)
+                and columns % int(q_choice.tile_m) == 0
+            )
+            else tile[0]
+        )
+        new_tn = (
+            int(q_choice.tile_n)
+            if (q_choice.tile_n in (16, 32, 64) and q_choice.tile_n <= tile[1])
+            else tile[1]
+        )
+        if (new_tm, new_tn) != tile:
+            tile = (new_tm, new_tn)
+            out_tiles = -(-columns // tile[0]) * -(-rows // tile[1])
+            tiles_n = -(-rows // tile[1])
 
     stream_k = bool(
         supports_quack_modes
@@ -779,9 +780,9 @@ def _plan_strided_placement(
                 phase.index in gemm_decisions
                 and not phase.recompute
                 and phase.index not in partitions
-                and phase.index not in sync.waits
                 and allows_strided_placement(units, workers)
                 and _want_stride(phase)
+                and rotations.get(pos, 0) == 0
             ):
                 strides[phase.index] = workers // units
                 rotations[pos] = 0
@@ -808,13 +809,8 @@ def _plan_strided_placement(
                         rotations[pos_g] = 0
                         rotations[pos_n] = 1
 
-    group: list[tuple[int, ScheduledPhase]] = []
-    for pos, phase in enumerate(plan.phases):
-        group.append((pos, phase))
-        if phase.barrier is not None and pos not in sync.signals:
-            _close_stride(group)
-            group = []
-    _close_stride(group)
+    for iv in barrier_intervals(plan.phases):
+        _close_stride([(pos, plan.phases[pos]) for pos in range(iv.start_pos, iv.end_pos + 1)])
     return strides
 
 
@@ -1056,7 +1052,31 @@ def plan_cuda_execution(
                 members = gemm_leaders[idx]
                 tile_m, tile_n = g_dec.tile
                 n_val = g_dec.row_shape[1]
+                k_val = g_dec.row_shape[2]
                 seg_tiles = tuple(gemm_decisions[m].row_shape[0] // tile_m for m in members)
+                grp_out_tiles = sum(seg_tiles) * -(-n_val // tile_n)
+                grp_choice = (
+                    tuning.quack_choice_for(grp_out_tiles, k_val // 64, False, False, True)
+                    if tuning is not None
+                    else None
+                )
+                if (
+                    grp_choice is not None
+                    and grp_choice.mode == "grouped"
+                    and grp_choice.tile_n in (16, 32)
+                    and grp_choice.tile_n < tile_n
+                    and n_val >= grp_choice.tile_n
+                ):
+                    tile_n = int(grp_choice.tile_n)
+                    new_tile = (tile_m, tile_n)
+                    for m in members:
+                        md = gemm_decisions[m]
+                        gemm_decisions[m] = replace(
+                            md,
+                            tile=new_tile,
+                            out_tiles=-(-md.row_shape[0] // tile_m) * -(-n_val // tile_n),
+                        )
+                    g_dec = gemm_decisions[idx]
                 gemm_decisions[idx] = replace(g_dec, segment_tiles=seg_tiles)
                 phase_units[idx] = sum(seg_tiles) * -(-n_val // tile_n)
             elif g_dec.stream_k or g_dec.hybrid_tail:

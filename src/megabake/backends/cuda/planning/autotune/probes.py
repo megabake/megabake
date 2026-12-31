@@ -184,6 +184,7 @@ def _build_quack_sibling_probe(
         swap_ab=True,
         swap_ab_rows=int(spec.param("tile_n")),
         splits=splits_cfg,
+        quack_choices=((spec.key, choice),),
     )
     policy = SelectionPolicy(mode="decode", table_launch=True, target_options=opts, device=tree)
     return ProbeSpec(probe_fn, (x, *flat_ws), policy, r_stack)

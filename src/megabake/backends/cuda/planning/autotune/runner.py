@@ -541,19 +541,21 @@ def _representative_candidates(
         out_t = spec.param("out_tiles")
         k_t = spec.param("k_tiles")
         t_n = spec.param("tile_n")
-        choices = legal_quack_choices(out_t, k_t, workers, is_sibling_group=True)
+        choices = legal_quack_choices(
+            out_t, k_t, workers, is_sibling_group=True, token_rows=t_n
+        )
         scored = [
             (
-                f"{c.mode}:{c.splits}",
+                f"{c.mode}:{c.splits}:tn{c.tile_n}" if c.tile_n else f"{c.mode}:{c.splits}",
                 c,
                 quack_interval_seconds(c, out_t, k_t, t_n, tree, paired=False, residual_add=False),
             )
             for c in choices
         ]
-        by_regime_s: dict[str, tuple[str, Any, float]] = {}
+        by_regime_s: dict[tuple[str, int], tuple[str, Any, float]] = {}
         for item in sorted(scored, key=lambda x: x[2]):
-            by_regime_s.setdefault(item[1].mode, item)
-        grouped = [by_regime_s.pop("grouped")] if "grouped" in by_regime_s else []
+            by_regime_s.setdefault((item[1].mode, item[1].tile_n), item)
+        grouped = [by_regime_s.pop(("grouped", 0))] if ("grouped", 0) in by_regime_s else []
         others = sorted(by_regime_s.values(), key=lambda x: x[2])
         return tuple((grouped + others)[:max_probes])
 

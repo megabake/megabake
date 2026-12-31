@@ -427,6 +427,12 @@ def legal_quack_choices(
         return (QuackShapeChoice("unsplit", 1, strided_ctas=False),)
     if is_sibling_group:
         choices: list[QuackShapeChoice] = [QuackShapeChoice("grouped", 1, strided_ctas=False)]
+        if token_rows > 16 and 0 < out_tiles < workers:
+            for cand_tn in (32, 16):
+                if cand_tn < token_rows and out_tiles * -(-token_rows // cand_tn) <= workers:
+                    choices.append(
+                        QuackShapeChoice("grouped", 1, strided_ctas=False, tile_n=cand_tn)
+                    )
         if out_tiles < workers:
             for s in (2, 4, 8):
                 if (
@@ -475,7 +481,7 @@ def legal_quack_choices(
     ):
         slices = -(-workers // out_tiles) + 1
         choices.append(QuackShapeChoice("stream_k", slices, strided_ctas=False))
-    if out_tiles < workers:
+    if out_tiles < workers and not residual_add:
         for s in (2, 4, 8):
             if (
                 k_tiles % s == 0
@@ -580,6 +586,7 @@ def analytical_quack_choice(
         paired=paired,
         residual_add=residual_add,
         tiles_n=tiles_n,
+        token_rows=token_rows,
     )
     return min(
         choices,
