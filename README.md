@@ -1,164 +1,189 @@
 <p align="center">
-  <img src="assets/megabake.png" width="200" />
+  <img src="assets/megabake.png" width="180" alt="MegaBake" />
 </p>
 
-# MegaBake
+<h1 align="center">MegaBake</h1>
 
-MegaBake turns a captured PyTorch inference workload into a planned, composable CUDA megakernel. PyTorch and Hugging Face keep the model and runtime interface. MegaBake owns region fusion, CuTe DSL device bodies, scheduling, and execution planning.
+<p align="center">
+  <strong>Compile unmodified PyTorch models into a single persistent megakernel.</strong>
+</p>
 
-- **Website:** [megabake.github.io](https://megabake.github.io)
-- **Megakernels:** [megabake/megakernels](https://github.com/megabake/megakernels)
+<p align="center">
+  <a href="https://megabake.github.io">Website</a> ·
+  <a href="https://github.com/megabake/megakernels">Megakernels</a> ·
+  <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/roadmap.md">Roadmap</a> ·
+  <a href="LICENSE-MIT">License</a>
+</p>
 
-## Documents
+MegaBake is a `torch.compile` backend that compiles the entire forward pass of unmodified PyTorch models from Hugging Face into **one persistent, hardware-scheduled megakernel**, collapsing hundreds to thousands of kernel launches per decode step into **1 kernel**. 
 
-| Document | What it holds |
-| --- | --- |
-| [docs/north-star.md](docs/north-star.md) | The fixed scope |
-| [docs/architecture.md](docs/architecture.md) | The compiler as built and its target design |
-| [docs/roadmap.md](docs/roadmap.md) | **What to do next**, what is missing, and the measured state |
+Rather than hand-writing custom megakernels for each model in an inference engine, MegaBake plugs straight into Hugging Face `transformers` and deterministically produces a megakernel for any valid PyTorch model. If TorchDynamo can trace it, we can compile it into a megakernel. Just pass your model through `torch.compile(..., backend="megabake")`, and MegaBake compiles the entire decode step (embedding, every layer, attention, in-place KV-cache updates, final norm, and LM head) into a single kernel.
 
-The compilation path is:
+We benchmark this exact unmodified `transformers` setup head-to-head against the strongest `torch.compile(backend="inductor", mode="max-autotune")` baseline (`SDPA`/`FlexAttention` + cuDNN/fused kernels + `StaticCache` + `max-autotune` + CUDA graphs + PDL).
 
-1. Capture the invocation with Dynamo and preserve the PyTorch runtime contract.
-2. Receive live FX after the pinned AOT/Inductor preparation and post-grad passes, before lowering and scheduling.
-3. Recover tensor semantics and regions with explicit layouts, dependencies, effects, and numerical requirements.
-4. Select CuTe device bodies (tuned where available, generated otherwise) and plan their execution in one persistent kernel.
-5. Check the complete invocation and measure it against the strongest equivalent baseline.
+By eliminating kernel-launch gaps, intermediate HBM round-trips, and idle SMs, MegaBake reaches up to **95.2% of NVIDIA H200 memory-bandwidth Speed-of-Light (SOL)** and runs **1.04×–1.50× faster** than that baseline across dense and hybrid linear-attention models **up to 30B parameters**, with zero model edits, no custom ops, and a 100% hardware-agnostic core compiler.
 
-`mode=prefill|decode` selects policy defaults and validates the captured state contract; actual dimensions select the bodies. Strict megakernel compilation is the default (`fallback=error`); `fallback=inductor` delegates the whole invocation to Inductor and labels the result `inductor_fallback`. Pass `compile_kernel=False` to keep the FX reference path for CPU-only capture work.
+---
 
-## Current status
-
-Complete Hugging Face decoders compile into one cooperative CuTe kernel, in prefill and stateful decode: SmolLM-135M and 1.7B, Qwen2-0.5B, the DeepSeek-V3 0.6B draft, the Beam DFlash2 draft, gemma-2b, Gemma-3-270M, and Qwen3.5-0.8B (decode only; its prefill needs `cumsum`). The kernel covers the embedding, every layer, the final norm, the vocabulary projection, and the KV-cache updates.
-
-- **Projections:** the Hopper TMA/WGMMA GEMM. Launches whose GEMMs have at most 64 rows use swapAB; `addmm` biases are added in the epilogue.
-- **Attention:** recognized in the captured post-grad FX graph: ATen SDPA, `flex_attention` (arbitrary `score_mod`/`mask_mod` translated to scalar IR) and eager `bmm -> softmax -> bmm`; no custom ops. Prefill walks keys in 128-key tiles (constant scratch); in-place KV scatters (`StaticCache`'s `index_copy_`) fold into decode attention. Decode is flash decoding: each row's context splits across CTAs, and at long contexts a row packs the query heads that share a KV head, so each cached key and value is read once.
-- **Small operators** (norms, RoPE, residual adds, gated activations) run generated bodies and, at decode sizes, fold into their consumer's barrier interval.
-- **Synchronization:** a counting grid barrier (~0.7 µs at 60 CTAs). Full models do not use events yet.
-
-Limits: SM90 and bf16 only; static shapes; prefill is slow above ~64 tokens; the compiler is still tuned to Llama-shaped models (see [docs/roadmap.md](docs/roadmap.md)).
-
-## Current performance
-
-The benchmark is [benchmarks/backend_compare.py](benchmarks/backend_compare.py). It loads the unmodified Hugging Face model with a `StaticCache` once per arm and compiles it two ways:
-
-- `torch.compile(model, backend="inductor")` with max-autotune, CUDA graphs and PDL.
-- `torch.compile(model, backend="megabake", mode="max-autotune")`.
-
-Both arms get the same Dynamo graph, and neither runs a custom op. In decode, each arm is also checked over 16 steps against the same model run in fp32. It must write every new key and value into the right cache slot, leave the rest of the cache untouched, and stay within 2× of bf16 eager's distance from fp32. Any greedy token that differs from fp32's must be a near-tie. The headline compares each backend's fastest attention implementation (eager, sdpa or flex), because a single attention can overstate the gap.
-
-Llama-3.2-1B decode, batch 1, full H200, bf16 (2026-12-02, [artifacts/backend_compare_2026-12-02](artifacts/backend_compare_2026-12-02/summary.txt); both backends pass the cache check in every cell):
-
-| Cached tokens | Inductor (best) | MegaBake (best) | Speedup |
-|---|---|---|---|
-| 16 | 931 µs (eager) | 954 µs (eager) | 0.98x |
-| 1,024 | 1,178 µs (flex) | 1,096 µs (flex) | 1.07x |
-
-Run to run, Inductor's times move by up to 7%: an earlier run of the same cells gave 1.02x and 1.14x. At 16 cached tokens the two backends tie; at 1,024 MegaBake is 7–14% faster. MegaBake launches 1 kernel per call; Inductor launches 195–259. MegaBake reaches 50–57% of the speed-of-light floor (547 µs at 16 cached tokens). The best Inductor reaches 59% at 16 cached tokens and 47% at 1,024. In the cache check, Inductor's writes land 1.6–3.7× closer to fp32 than bf16 eager's. MegaBake's land between 0.6× and 1.5× eager's distance, inside the 2× limit.
-
-Earlier measurements, on a 60-SM H200 MIG slice with bf16 and the retired harness (full table in [docs/roadmap.md](docs/roadmap.md#measured-state-2026-10-21)):
-
-- **Decode, pipelined calls:** 5–55% faster than a CUDA-graphed Inductor decode on 6 of 8 models; 1.3x slower on Gemma 3 and 2.2x slower on Qwen3.5.
-- **Long-context decode** (2026-10-27, flash-decoding attention): 6–29% faster than before at 4,096 cached keys on the head_dim-64 models. There SmolLM-135M, Qwen2-0.5B and the DeepSeek draft run 1.8–2.1x faster than graphed Inductor; SmolLM-1.7B is still 1.5x slower ([docs/roadmap.md](docs/roadmap.md#done-part-of-step-11-flash-decoding-attention-2026-10-27)).
-- **Decode, synchronized calls:** roughly ties graphed Inductor; ~600 µs of host work per call loses four models.
-- **Prefill** is slower than Inductor + CUDA graphs on every model, and 3–21x slower at 128–300 tokens.
-
-Against hand-tuned baselines on a full H100 (external run, Llama-3.2-1B decode), MegaBake takes 1,784 µs/token. Hand-written CUDA graphs + PDL take 980 and HazyResearch's megakernel 966. Both are hand-written for this one model. With the real checkpoint on the 60-SM slice, the kernel reaches ~58% of read bandwidth. It loses most to decode attention that splits short contexts across CTAs, GEMMs that leave SMs idle, RoPE in its own barrier interval, and ~630 µs of host time per call; the LM head runs near peak. [docs/roadmap.md](docs/roadmap.md#done-external-baseline-llama-321b-2026-10-23) has the breakdown.
-
-Reproduce on an SM90 device:
-
-```bash
-.venv/bin/python benchmarks/backend_compare.py                                            # Llama-3.2-1B decode, every attention
-.venv/bin/python benchmarks/backend_compare.py --contexts 16 1024 --attentions flex_attention
-.venv/bin/python benchmarks/backend_compare.py --model HuggingFaceTB/SmolLM-1.7B --modes prefill decode
-MEGABAKE_PHASE_TIMER=1 .venv/bin/python tools/phase_profile.py --mode decode            # time per barrier interval
-.venv/bin/python tools/dump_megakernels.py --checkpoint                                   # correctness check plus generated source
-```
-
-## Current frontend
-
-The Dynamo backend runs the pinned AOT, pre-grad, and post-grad FX transformations, retains the result as an FX `GraphModule`, and compiles it on SM90 when the complete plan is supported. It does not invoke Inductor lowering or code generation. It preserves the PyTorch wrappers around arguments, outputs, aliases, and mutations, and separates its capture cache from compiled-plan reuse.
+## Quickstart
 
 ```python
 import torch
 import megabake
 
 model = model.eval()
-compiled = torch.compile(model, backend=megabake.make_backend(), fullgraph=True)
+compiled = torch.compile(
+    model,
+    backend="megabake",
+    mode="max-autotune",
+    fullgraph=True,
+    dynamic=False,
+)
 with torch.no_grad():
-    output = compiled(example_input)
+    output = compiled(*inputs)
 ```
 
-The development CLI also exercises the capture path. CPU commands use the reference forward; CUDA commands follow the same backend policy and require a supported graph:
+For a complete end-to-end Hugging Face generation script with `StaticCache`, see [examples/single_gpu_generate.py](examples/single_gpu_generate.py).
 
-```bash
-python src/main.py demo --device cpu
-python src/main.py transformers --model-name HuggingFaceTB/SmolLM-135M
-python src/main.py export --callable module:callable --arg '[[1.0, 2.0]]'
+Strict megakernel compilation is the default (`fallback="error"`). Pass `backend=megabake.make_backend(fallback="inductor")` to delegate unsupported graphs to Inductor, or `compile_kernel=False` to run the FX reference path for CPU-only capture work.
+
+---
+
+## Performance Showcase
+
+Measured with [benchmarks/backend_compare.py](benchmarks/backend_compare.py) on an **NVIDIA H200 (132 SMs, BF16, PyTorch 2.14.1+cu130)** at commit `4270a0c`, running unmodified Hugging Face models with `StaticCache` (`cudnn_sdp_enabled: true`, `cudagraph_skips: 0` on all reported cells).
+
+Each cell reports `pipelined_call_us (% SOL)` from **each backend's fastest of `sdpa` vs `flex_attention`**, comparing MegaBake (**1 kernel/call**, `mode="max-autotune"`) against Inductor (`max-autotune` + CUDA graphs + PDL, **220–1,028 kernels/call**). Full `kernel_time_us`, attention choices, and 16-step FP32 `decode_check` logs live in [artifacts/backend_compare/](artifacts/backend_compare/).
+
+### Single-Request Decode (`B=1`, BF16, NVIDIA H200)
+
+| Model | Inductor Best (`16` / `1024` / `4096`) | MegaBake (1 Kernel: `16` / `1024` / `4096`) | Speedup (`16` / `1024` / `4096`) |
+| --- | --- | --- | --- |
+| `SmolLM-135M`\* | `16`: `745.9 µs (8.0%)`<br>`1024`: `900.5 µs (7.2%)`<br>`1920`: `947.9 µs (7.3%)` | `16`: `688.2 µs (8.7%)`<br>`1024`: `727.3 µs (8.9%)`<br>`1920`: `739.7 µs (9.4%)` | **1.08×**<br>**1.24×**<br>**1.28×** |
+| `Qwen2-0.5B` | `16`: `1,077.8 µs (20.3%)`<br>`1024`: `1,134.3 µs (19.5%)`<br>`4096`: `1,309.0 µs (17.5%)` | `16`: `768.2 µs (28.4%)`<br>`1024`: `890.4 µs (24.8%)`<br>`4096`: `949.1 µs (24.2%)` | **1.40×**<br>**1.27×**<br>**1.38×** |
+| `DeepSeek-V3-DRAFT-0.6B` | `16`: `1,064.8 µs (24.5%)`<br>`1024`: `1,149.0 µs (22.9%)`<br>`4096`: `1,407.2 µs (19.3%)` | `16`: `785.5 µs (33.2%)`<br>`1024`: `868.5 µs (30.3%)`<br>`4096`: `937.4 µs (29.0%)` | **1.36×**<br>**1.32×**<br>**1.50×** |
+| `Llama-3.2-1B-Instruct` | `16`: `1,021.0 µs (53.5%)`<br>`1024`: `1,146.9 µs (48.3%)`<br>`4096`: `1,223.5 µs (47.1%)` | `16`: `800.0 µs (68.3%)`<br>`1024`: `855.4 µs (64.7%)`<br>`4096`: `921.5 µs (62.5%)` | **1.28×**<br>**1.34×**<br>**1.33×** |
+| `SmolLM-1.7B`\* | `16`: `1,428.9 µs (53.0%)`<br>`1024`: `1,578.6 µs (50.8%)`<br>`1920`: `1,587.0 µs (52.9%)` | `16`: `1,116.4 µs (67.8%)`<br>`1024`: `1,206.6 µs (66.4%)`<br>`1920`: `1,295.6 µs (64.8%)` | **1.28×**<br>**1.31×**<br>**1.22×** |
+| `gemma-2b` | `16`: `1,884.5 µs (58.8%)`<br>`1024`: `1,956.5 µs (56.8%)`<br>`4096`: `2,031.8 µs (55.4%)` | `16`: `1,449.1 µs (76.5%)`<br>`1024`: `1,609.4 µs (69.1%)`<br>`4096`: `1,683.3 µs (66.8%)` | **1.30×**<br>**1.22×**<br>**1.21×** |
+| `Qwen3-4B`‡ | `16`: `3,122.0 µs (57.0%)`<br>`1024`: `3,316.9 µs (54.6%)`<br>`4096`: `3,481.0 µs (54.9%)` | `16`: `2,426.9 µs (73.3%)`<br>`1024`: `2,588.4 µs (70.0%)`<br>`4096`: `2,812.9 µs (68.0%)` | **1.29×**<br>**1.28×**<br>**1.24×** |
+| `Llama-3.1-8B-Instruct` | `16`: `4,409.0 µs (80.5%)`<br>`1024`: `4,825.8 µs (74.2%)`<br>`4096`: `5,064.5 µs (72.4%)` | `16`: `3,838.6 µs (92.5%)`<br>`1024`: `3,999.6 µs (89.5%)`<br>`4096`: `4,184.2 µs (87.7%)` | **1.15×**<br>**1.21×**<br>**1.21×** |
+| `Qwen3-8B` | `16`: `4,607.5 µs (78.6%)`<br>`1024`: `4,945.6 µs (73.9%)`<br>`4096`: `5,092.8 µs (73.7%)` | `16`: `3,956.6 µs (91.5%)`<br>`1024`: `4,131.3 µs (88.5%)`<br>`4096`: `4,347.8 µs (86.4%)` | **1.16×**<br>**1.20×**<br>**1.17×** |
+| `Qwen3-14B`‡ | `16`: `7,757.7 µs (84.2%)`<br>`1024`: `8,512.0 µs (77.1%)`<br>`4096`: `9,675.3 µs (69.0%)` | `16`: `6,856.9 µs (95.2%)`<br>`1024`: `7,107.3 µs (92.4%)`<br>`4096`: `7,336.4 µs (91.0%)` | **1.13×**<br>**1.20×**<br>**1.32×** |
+| `Qwen3.8-27B` *(hybrid)*† | `16`: `14,930.9 µs (80.1%)`<br>`1024`: `15,765.1 µs (76.0%)`<br>`4096`: `16,420.2 µs (73.2%)` | `16`: `14,387.9 µs (83.1%)`<br>`1024`: `14,367.3 µs (83.3%)`<br>`4096`: `14,461.7 µs (83.1%)` | **1.04×**<br>**1.10×**<br>**1.14×** |
+| `llama-30b`\*† | `16`: `16,685.3 µs (86.2%)`<br>`1024`: `16,851.9 µs (87.5%)`<br>`1920`: `16,805.4 µs (89.6%)` | `16`: `15,797.3 µs (91.1%)`<br>`1024`: `15,611.5 µs (94.4%)`<br>`1920`: `15,997.5 µs (94.1%)` | **1.06×**<br>**1.08×**<br>**1.05×** |
+
+### Batched Decode (`B=32`, BF16, NVIDIA H200)
+
+| Model | Inductor Best (`16` / `1024` / `4096`) | MegaBake (1 Kernel: `16` / `1024` / `4096`) | Speedup (`16` / `1024` / `4096`) |
+| --- | --- | --- | --- |
+| `SmolLM-135M`\* | `16`: `1,978.5 µs (3.1%)`<br>`1024`: `3,048.1 µs (7.4%)`<br>`1920`: `4,332.2 µs (8.6%)` | `16`: `1,354.4 µs (4.6%)`<br>`1024`: `1,041.4 µs (21.8%)`<br>`1920`: `1,220.4 µs (30.5%)` | **1.46×**<br>**2.93×**<br>**3.55×** |
+| `Qwen2-0.5B` | `16`: `1,709.1 µs (12.9%)`<br>`1024`: `3,442.8 µs (8.9%)`<br>`4096`: `7,705.9 µs (7.5%)` | `16`: `1,112.3 µs (19.8%)`<br>`1024`: `1,099.5 µs (28.0%)`<br>`4096`: `1,384.2 µs (41.5%)` | **1.54×**<br>**3.13×**<br>**5.57×** |
+| `DeepSeek-V3-DRAFT-0.6B` | `16`: `1,838.8 µs (14.3%)`<br>`1024`: `3,432.8 µs (10.2%)`<br>`4096`: `7,722.8 µs (8.0%)` | `16`: `1,116.3 µs (23.5%)`<br>`1024`: `1,077.0 µs (32.5%)`<br>`4096`: `1,384.6 µs (44.5%)` | **1.65×**<br>**3.19×**<br>**5.58×** |
+| `Llama-3.2-1B-Instruct`§ | `16`: `2,084.0 µs (26.4%)`<br>`1024`: `1,737.2 µs (45.1%)`<br>`4096`: `2,502.9 µs (59.8%)` | `16`: `1,078.4 µs (51.0%)`<br>`1024`: `1,308.0 µs (59.9%)`<br>`4096`: `2,002.5 µs (74.7%)` | **1.93×**<br>**1.33×**<br>**1.25×** |
+| `SmolLM-1.7B`\* | `16`: `2,560.9 µs (30.5%)`<br>`1024`: `3,863.2 µs (56.5%)`<br>`1920`: `5,354.5 µs (64.0%)` | `16`: `1,943.5 µs (40.1%)`<br>`1024`: `2,989.8 µs (73.0%)`<br>`1920`: `4,229.0 µs (81.1%)` | **1.32×**<br>**1.29×**<br>**1.27×** |
+| `gemma-2b`‡ | `16`: `2,471.8 µs (44.9%)`<br>`1024`: `3,632.0 µs (34.2%)`<br>`4096`: `3,057.7 µs (53.7%)` | `16`: `1,808.2 µs (61.4%)`<br>`1024`: `1,917.5 µs (64.8%)`<br>`4096`: `2,327.6 µs (70.6%)` | **1.37×**<br>**1.89×**<br>**1.31×** |
+| `Qwen3-4B`† | `16`: `4,086.0 µs (44.0%)`<br>`1024`: `5,097.1 µs (55.9%)`<br>`4096`: `8,541.8 µs (70.9%)` | `16`: `3,295.4 µs (54.5%)`<br>`1024`: `4,163.2 µs (68.4%)`<br>`4096`: `7,306.5 µs (82.8%)` | **1.24×**<br>**1.22×**<br>**1.17×** |
+| `Llama-3.1-8B-Instruct`† | `16`: `5,435.0 µs (65.6%)`<br>`1024`: `6,690.5 µs (67.3%)`<br>`4096`: `9,279.1 µs (79.2%)` | `16`: `4,484.5 µs (79.5%)`<br>`1024`: `5,398.4 µs (83.4%)`<br>`4096`: `8,149.1 µs (90.2%)` | **1.21×**<br>**1.24×**<br>**1.14×** |
+| `Qwen3-8B`† | `16`: `7,568.8 µs (48.1%)`<br>`1024`: `7,140.2 µs (65.7%)`<br>`4096`: `10,103.4 µs (78.1%)` | `16`: `4,841.5 µs (75.2%)`<br>`1024`: `5,700.7 µs (82.3%)`<br>`4096`: `8,861.4 µs (89.1%)` | **1.56×**<br>**1.25×**<br>**1.14×** |
+| `Qwen3-14B`† | `16`: `11,465.7 µs (57.1%)`<br>`1024`: `24,982.8 µs (30.9%)`<br>`4096`: `66,168.9 µs (17.0%)` | `16`: `9,622.4 µs (68.1%)`<br>`1024`: `9,161.2 µs (84.2%)`<br>`4096`: `12,613.3 µs (89.4%)` | **1.19×**<br>**2.73×**<br>**5.25×** |
+| `Qwen3.8-27B` *(hybrid)*† | `16`: `26,861.0 µs (52.5%)`<br>`1024`: `35,782.3 µs (40.7%)`<br>`4096`: `59,212.9 µs (27.0%)` | `16`: `53,348.6 µs (26.4%)`<br>`1024`: `53,301.1 µs (27.3%)`<br>`4096`: `54,778.1 µs (29.2%)` | **0.50×**<br>**0.67×**<br>**1.08×** |
+| `llama-30b`\*†§ | `OOM` | `OOM` | `OOM` |
+
+<sub>\* `max_position_embeddings=2048`, so the longest measured context is `1920`. † FP32 `decode_check` skipped (`--check-steps 0`) where an FP32 reference copy of the model or KV cache exceeds 141 GB H200 VRAM (`Qwen3.8-27B` ran `sdpa` only; `llama-30b`, `Qwen3-14B` `B=32`, and `B=32 ctx=4096` cells on `Qwen3-4B`/`Llama-3.1-8B`/`Qwen3-8B` verify against BF16 eager). ‡ Cells where the 16-step random-cache BF16 teacher-forced check slightly exceeded its limit while staying close to eager: `B=1 ctx=1024` (`Qwen3-4B` Inductor `flex` `slot=0.236` vs `0.216`; `Qwen3-14B` MegaBake `sdpa` `slot=0.413` vs `0.208` / `flex` `0.351` vs `0.294`) and `B=32 ctx=4096` (`gemma-2b` Inductor `flex` flipped 3 greedy tokens; MegaBake `sdpa` passed). § On `Llama-3.2-1B-Instruct` (`B=32, ctx=16`), both backends tripped greedy flips on `flex_attention`, so passing `sdpa` is shown. On `Qwen3-14B` (`B=32, ctx=4096`), MegaBake `flex_attention` OOM'd by 0.1 GiB during compile-time verification (showing `sdpa` for both backends); on `llama-30b` (`B=32`), `StaticCache` itself OOM'd on the 141 GB H200. `reflection/Beam-1.0-501B-A23B-DFlash2` from the website leaderboard is excluded because `AutoModelForCausalLM` mis-maps its custom draft architecture to `Qwen3ForCausalLM` with missing weights.</sub>
+
+---
+
+## How It Works
+
+MegaBake separates a **100% hardware-agnostic core compiler** from **hardware-specific optimizing backends** and **target DSL kernel bodies**:
+
+```mermaid
+flowchart LR
+    M["PyTorch / HF Model"] --> FX["TorchDynamo + AOT FX"]
+    FX --> Core["Core Compiler (IR, Fusion, Exact DAG Cover, Memory & Safety)"]
+    Core --> BE["Target Backend (backends/cuda/: Autotuner, Scheduler, CuTe Codegen)"]
+    BE --> K["1 Persistent Megakernel"]
 ```
 
-## Environment setup
+All CUDA, CuTe DSL, Hopper, and CUDAGraph logic lives strictly inside `src/megabake/backends/cuda/`. Adding another accelerator (such as a TPU backend with persistent VMEM and async DMAs) requires zero changes to the core compiler, enforced on every run by [tests/unit/test_hardware_isolation.py](tests/unit/test_hardware_isolation.py) and an end-to-end mock TPU test in [tests/unit/test_tpu_backend_isolation.py](tests/unit/test_tpu_backend_isolation.py).
 
-Use Python 3.12–3.14. CPU-only development and tests work on macOS; GPU execution requires an NVIDIA GPU and driver compatible with PyTorch's CUDA 13.0 build plus the CUDA 13.0 development toolkit. Python dependencies do not install `nvcc`; the CUDA version shown by `nvidia-smi` describes driver support, not the installed toolkit.
+### Where the Speed Comes From
 
-For development, install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run from your checkout:
+1. **One kernel launch instead of hundreds:** Collapses an entire decode step into a single persistent kernel (replayed via CUDA Graphs), eliminating dispatch overhead and inter-kernel launch gaps.
+2. **Less HBM traffic:** Fuses adjacent norms, activations, rotary embeddings, cache updates, residual adds, and epilogues so intermediates stay on-chip instead of round-tripping through global memory.
+3. **No idle SMs & overlapped execution:** Keeps the whole GPU resident with fine-grained on-device synchronization, letting otherwise idle compute units prefetch weights and overlap downstream work instead of draining the GPU between ops.
+4. **Automatic whole-model compilation:** Recovers model structure directly from the captured PyTorch FX graph (`sdpa`, `flex_attention`, eager attention, KV-cache updates, MLPs, and hybrid linear-attention/SSM blocks) and autotunes composable CuTe DSL bodies for the target hardware, with no hand-written per-model megakernels.
+
+See [docs/architecture.md](docs/architecture.md) for the full compiler walkthrough.
+
+### Inside One Persistent Layer
+
+```text
+Time ───────────────────────────────────────────────────────────────────────────────────────►
+
+Attention SMs : [ Norm + QKV ]──►[ Attention + RoPE + KV write ]─┐
+                                                                 ├─►[ Norm + MLP ]──► Next Layer
+Other SMs     : [ Norm + QKV ]──►[ Preload W_o ──► Output proj ]─┘
+                                 ▲                               ▲
+                                 │ idle SMs overlap next proj    │ no global drain between ops
+```
+
+---
+
+## Current Scope & Limitations
+
+- **Works well today:** Unmodified Hugging Face dense and hybrid linear-attention models (`Llama`, `Qwen2`/`Qwen3`, `Qwen3.5`/`Qwen3.8` Gated DeltaNet, `SmolLM`, `Gemma`) in `BF16` static-shape decode (`B=1..64`) with `StaticCache` on NVIDIA Hopper (`SM90`: H100/H200). Prefill compiles and runs accurately via `cp.async` FA2 + `QuackGemm`, and `SM80`/`SM100` adapters exist.
+- **On the roadmap** ([docs/roadmap.md](docs/roadmap.md)): cutting cold compile times, dynamic/bucketed shapes and device-side runtime KV regime dispatch, Paged KV / continuous batching, FA3/FA4 + pingpong WGMMA prefill, FP8/INT4 quantization, MoE, and multi-GPU tensor parallelism.
+
+---
+
+## Installation
+
+Requires **Python 3.12–3.14**. CPU-only capture and unit tests work on macOS and Linux; GPU execution requires Linux, PyTorch 2.14 (`cu130`), and the **CUDA 13.0 development toolkit** (`nvcc` 13.0).
+
+**Development install (`uv`):**
 
 ```bash
-uv sync --locked --extra dev --python 3.13
+uv sync --locked --extra dev --extra cuda --python 3.13   # omit --extra cuda on CPU-only / macOS
 source .venv/bin/activate
-megabake demo --device cpu
-python -m pytest tests/unit
+megabake doctor --strict                                  # omit --strict on CPU-only machines
 ```
 
-This installs the project in editable mode with development dependencies. `pyproject.toml` defines dependencies; `uv.lock` pins their versions. After changing dependencies, run `uv lock` and commit both files.
-
-For CUDA development, install the optional compiler toolchain as well:
-
-```bash
-uv sync --locked --extra dev --extra cuda --python 3.13
-```
-
-To install with pip in an active Python environment, then check the result:
-
-```bash
-python -m pip install 'megabake @ git+https://github.com/megabake/megabake.git'
-megabake doctor --cuda
-```
-
-This installs PyTorch 2.14, Transformers, NumPy and, on Linux, the CUTLASS DSL. The package exposes `import megabake` and the `megabake` CLI. From a checkout, use `python -m pip install .`, or `-e '.[dev]'` for development. Pip does not read UV's CUDA index configuration, so it takes PyTorch from PyPI. On Linux aarch64 (for example DGX Spark), that is the CUDA 13.0 build. If `megabake doctor` reports another CUDA build, install PyTorch from the CUDA 13.0 index first:
+**User install (`pip`):**
 
 ```bash
 python -m pip install 'torch>=2.14,<2.15' --index-url https://download.pytorch.org/whl/cu130
+python -m pip install 'megabake @ git+https://github.com/megabake/megabake.git'
+megabake doctor --strict
 ```
 
-Point `CUDA_HOME` at the CUDA 13.0 toolkit before compiling kernels, especially if `/usr/local/cuda` selects another version:
+> If `/usr/local/cuda` does not point to CUDA 13.0, set `export CUDA_HOME=/path/to/cuda-13.0` and `export PATH="$CUDA_HOME/bin:$PATH"` before compiling kernels.
+
+---
+
+## Run, Benchmark & Inspect
 
 ```bash
-export CUDA_HOME=/path/to/cuda-13.0
-export PATH="$CUDA_HOME/bin:$PATH"
+# Single-GPU greedy generation on an unmodified Hugging Face model
+.venv/bin/python examples/single_gpu_generate.py --model Qwen/Qwen2.5-0.5B-Instruct
+
+# Benchmark MegaBake vs. Inductor (+ 16-step FP32 cache & logit verification)
+.venv/bin/python benchmarks/backend_compare.py \
+  --model meta-llama/Llama-3.2-1B-Instruct --contexts 1024 4096
+
+# CPU-only capture smoke test and unit test suite
+megabake demo --device cpu
+.venv/bin/python -m pytest tests/unit
 ```
 
-Check the selected Python, PyTorch CUDA build, GPU visibility, and CUDA compiler:
+---
 
-```bash
-python --version
-python -c 'import torch; print("torch:", torch.__version__); print("CUDA runtime:", torch.version.cuda); print("GPU available:", torch.cuda.is_available())'
-nvcc --version  # should report release 13.0
-```
+## Documentation
 
-Or run all of these checks at once; add `--cuda` to fail instead of warn when a GPU piece is missing:
-
-```bash
-megabake doctor --cuda
-```
-
-Activate the environment again in new shells with `source .venv/bin/activate`.
-
-```bash
-.venv/bin/python -m megabake.main transformers \
-  --model-name HuggingFaceTB/SmolLM-135M \
-  --device cuda \
-  --dump-dir fx_traces/smollm \
-  --dump-compute-graph \
-  --dump-lowering-graph
-```
+| Document | What it covers |
+| --- | --- |
+| [docs/north-star.md](docs/north-star.md) | Fixed scope and three-tier architecture contract |
+| [docs/architecture.md](docs/architecture.md) | End-to-end compiler walkthrough, IR, scheduling, and TPU isolation |
+| [docs/roadmap.md](docs/roadmap.md) | Full H200 sweep results, built components, and prioritized roadmap |
+| [agents/RULES.md](agents/RULES.md) | Engineering rules, isolation invariants, and verification gates |

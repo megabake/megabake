@@ -44,8 +44,7 @@ class _StateSnapshot:
         pairs: list[tuple[torch.Tensor, torch.Tensor]] = []
         for position, value_id in enumerate(graph.inputs):
             if value_id in state_ids and isinstance(inputs[position], torch.Tensor):
-                original = inputs[position].detach().clone()
-                inputs[position] = original.clone()
+                original = inputs[position].detach().to("cpu", copy=True)
                 pairs.append((inputs[position], original))
         return cls(tuple(inputs), tuple(pairs))
 
@@ -123,7 +122,9 @@ class _TeacherForcedCheck:
             for key, value in values.items()
             if key not in hidden and storage_of(key) not in hidden_storage
         }
-        originals = {id(private): original for private, original in self.snapshot.pairs}
+        originals = {
+            id(private): original.to(private.device) for private, original in self.snapshot.pairs
+        }
         placeholders = [node.name for node in nodes if node.op == "placeholder"]
         inputs = {
             name: originals.get(id(value), value)
@@ -198,14 +199,12 @@ class _TeacherForcedCheck:
                 f"were skipped: {skipped_state_regions}"
             )
         if state_failed and self.snapshot.pairs:
-            placeholder_by_orig_id = {
-                id(originals[id(private)]): name
+            placeholder_by_private_id = {
+                id(value): name
                 for name, value in zip(placeholders, self.snapshot.inputs, strict=True)
-                for private, _ in self.snapshot.pairs
-                if value is private and id(private) in originals
             }
-            for private, original in self.snapshot.pairs:
-                name = placeholder_by_orig_id.get(id(original))
+            for private, _original in self.snapshot.pairs:
+                name = placeholder_by_private_id.get(id(private))
                 if name is None or name not in live_state_env:
                     continue
                 expected_state = live_state_env[name]
@@ -371,6 +370,8 @@ def _output_relative_l2(expected: Any, actual: Any) -> float:
             or expected_value.dtype != actual_value.dtype
         ):
             return float("inf")
+        if expected_value.device != actual_value.device:
+            expected_value = expected_value.to(actual_value.device)
         if expected_value.is_floating_point():
             ok, finite_expected = _finite_mask_compatible(expected_value, actual_value)
             if not ok:

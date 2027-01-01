@@ -338,7 +338,7 @@ def decode_setup(
                 init = torch.randn(tensor.shape, generator=generator) * 0.02
                 tensor.copy_(init.to(tensor.dtype))
                 is_kv_slot_tensor.append(False)
-            filled.append((tensor, tensor.clone()))
+            filled.append((tensor, tensor.detach().to("cpu", copy=True)))
             cache_tensors.append(tensor)
     state = cache_tensors + counters
     kv_layers = [(layer.keys, layer.values) for layer in cache_.layers if hasattr(layer, "keys")]
@@ -454,8 +454,8 @@ def fp32_reference(model: torch.nn.Module, setup: DecodeSetup, steps: int) -> di
     saved = iter(start for _, start in setup.filled)
     try:
         for layer, entries in zip(layers, originals, strict=True):
-            for attr, _ in entries:
-                setattr(layer, attr, next(saved).float())
+            for attr, orig_tensor in entries:
+                setattr(layer, attr, next(saved).to(device=orig_tensor.device, dtype=torch.float32))
         setup.reset_counters()
         tokens = [setup.call_kwargs(0)["input_ids"].clone()]
         logits = []
@@ -521,11 +521,17 @@ def compare_decode(
         i for i in range(len(initial)) if (is_kv_slot_tensor[i] if i < len(is_kv_slot_tensor) else True)
     ]
     context_intact = all(
-        torch.equal(compiled["cache"][i][:, :, :context], initial[i][:, :, :context])
+        torch.equal(
+            compiled["cache"][i][:, :, :context],
+            initial[i][:, :, :context].to(compiled["cache"][i].device),
+        )
         for i in kv_indices
     )
     empty_untouched = all(
-        torch.equal(compiled["cache"][i][:, :, context + steps :], initial[i][:, :, context + steps :])
+        torch.equal(
+            compiled["cache"][i][:, :, context + steps :],
+            initial[i][:, :, context + steps :].to(compiled["cache"][i].device),
+        )
         for i in kv_indices
     )
     logits_error = max(relative_l2(a, r) for a, r in zip(compiled["logits"], reference["logits"], strict=True))

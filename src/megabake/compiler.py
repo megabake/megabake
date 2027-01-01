@@ -452,33 +452,37 @@ def compile_post_grad(
         reference = None
         reference_states: tuple[torch.Tensor, ...] = ()
         teacher_check: _TeacherForcedCheck | None = None
-        if verify:
-            with torch.no_grad():
-                state_snapshot.reset()
-                reference = pytree.tree_map_only(
-                    torch.Tensor,
-                    torch.clone,
-                    prepared.forward(*evaluation.example_inputs),
-                )
-                reference_states = tuple(
-                    private.detach().clone() for private, _ in state_snapshot.pairs
-                )
-            teacher_check = _TeacherForcedCheck(prepared, state_snapshot)
+        try:
+            if verify:
+                with torch.no_grad():
+                    state_snapshot.reset()
+                    reference = pytree.tree_map_only(
+                        torch.Tensor,
+                        torch.clone,
+                        prepared.forward(*evaluation.example_inputs),
+                    )
+                    reference_states = tuple(
+                        private.detach().to("cpu", copy=True)
+                        for private, _ in state_snapshot.pairs
+                    )
+                teacher_check = _TeacherForcedCheck(prepared, state_snapshot)
 
-        result = _search_candidates(
-            graph,
-            selected_target,
-            effective_policy,
-            effective_budget,
-            evaluation,
-            reference,
-            output_dir,
-            state_snapshot.reset,
-            teacher_check,
-            verify=verify,
-            reference_states=reference_states,
-            live_states=tuple(private for private, _ in state_snapshot.pairs),
-        )
+            result = _search_candidates(
+                graph,
+                selected_target,
+                effective_policy,
+                effective_budget,
+                evaluation,
+                reference,
+                output_dir,
+                state_snapshot.reset,
+                teacher_check,
+                verify=verify,
+                reference_states=reference_states,
+                live_states=tuple(private for private, _ in state_snapshot.pairs),
+            )
+        finally:
+            state_snapshot.reset()
         if result.selected is None or result.selected_compiled is None:
             reasons = "; ".join(
                 f"{candidate.description}: {candidate.reason or candidate.status}"

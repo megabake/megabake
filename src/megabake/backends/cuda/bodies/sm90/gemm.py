@@ -469,6 +469,7 @@ def legal_quack_choices(
             residual_add
             and 0 < out_16 < workers
             and k_tiles >= 2
+            and out_16 * k_tiles >= workers
             and -(-(out_16 * k_tiles) // workers) < k_tiles
         ):
             slices_16 = -(-workers // out_16) + 1
@@ -477,6 +478,7 @@ def legal_quack_choices(
         residual_add
         and 0 < out_tiles < workers
         and k_tiles >= 2
+        and out_tiles * k_tiles >= workers
         and -(-(out_tiles * k_tiles) // workers) < k_tiles
     ):
         slices = -(-workers // out_tiles) + 1

@@ -398,6 +398,7 @@ def _plan_gemm_phase_decision(
         and q_choice.mode == "stream_k"
         and 0 < out_tiles < workers
         and k_tiles >= 2
+        and out_tiles * k_tiles >= workers
         and -(-(out_tiles * k_tiles) // workers) < k_tiles
     )
     stream_k_slices = (
