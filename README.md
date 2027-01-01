@@ -97,6 +97,29 @@ python src/main.py transformers --model-name HuggingFaceTB/SmolLM-135M
 python src/main.py export --callable module:callable --arg '[[1.0, 2.0]]'
 ```
 
+## Race checking with syncsan
+
+`tools/syncsan_check.sh` runs MegaBake's SM90 attention and static-cache decode tests under
+[syncsan](https://github.com/ShreshthRajan/syncsan), an NVBit tool that reports conflicting accesses that no barrier,
+release/acquire pair or async-copy wait orders under the PTX memory model. It checks only the generated megakernel
+(`megabake_kernel`), so PyTorch's reference kernels are left alone, and exits with 1 when syncsan reports a race:
+
+```bash
+bash tools/syncsan_check.sh                      # tests/gpu/test_task26_attention.py, tests/gpu/test_static_cache_decode.py
+bash tools/syncsan_check.sh tests/gpu/test_task29_transformer_block.py
+ADVERSARIAL=1 bash tools/syncsan_check.sh        # rerun with racy loads handed the value before the racing write
+```
+
+For a recurring check, run `bash tools/syncsan_check.sh` in the prepared checkout on a trusted SM90 worker
+when the attention or decode kernel changes. Keep this separate from performance measurements. The runner raises
+`MEGABAKE_STALL_TIMEOUT_S` to 600 seconds by default to account for the instrumentation overhead. The first build
+needs `nvcc` and `cmake>=3.29`.
+
+If pytest passes but the detector confirms no launches, the script exits with 2. If only part of the run was checked,
+it prints a warning. Set `STRICT_COVERAGE=1` to make that warning fail a passing test too. Inspect
+`artifacts/syncsan_<time>/report.log` for the launch count and any unchecked accesses. A zero report count applies
+only to the accesses the detector checked.
+
 ## Environment setup
 
 Use Python 3.12–3.14. CPU-only development and tests work on macOS; GPU execution requires an NVIDIA GPU and driver compatible with PyTorch's CUDA 13.0 build plus the CUDA 13.0 development toolkit. Python dependencies do not install `nvcc`; the CUDA version shown by `nvidia-smi` describes driver support, not the installed toolkit.
