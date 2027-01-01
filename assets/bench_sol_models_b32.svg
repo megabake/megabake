@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 494" width="920" height="494" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <rect x="1" y="1" width="918" height="492" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="36" y="40" font-size="18" font-weight="700" fill="#0F172A">Batched Decode: H200 Memory-Bandwidth Utilization (% SOL, B=32, ctx=4096*, BF16)</text>
+  <text x="36" y="61" font-size="12.5" fill="#64748B">Unmodified Hugging Face transformers: MegaBake (1 kernel) vs. Inductor max-autotune + CUDA Graphs + PDL</text>
+  <rect x="36" y="77" width="12" height="12" rx="3" fill="#EA580C"/>
+  <text x="54" y="87" font-size="12" font-weight="600" fill="#334155">MegaBake (1 kernel)</text>
+  <rect x="200" y="77" width="12" height="12" rx="3" fill="#94A3B8"/>
+  <text x="218" y="87" font-size="12" fill="#475569">Inductor (max-autotune)</text>
+  <rect x="382" y="75" width="38" height="16" rx="8" fill="#FFF7ED" stroke="#FDBA74" stroke-width="1"/>
+  <text x="401" y="87" text-anchor="middle" font-size="9.5" font-weight="700" fill="#C2410C">1.3x</text>
+  <text x="427" y="87" font-size="12" fill="#475569">Speedup (MegaBake / Inductor)</text>
+  <text x="853" y="102" text-anchor="middle" font-size="10.5" font-weight="600" fill="#64748B">Speedup</text>
+  <rect x="22" y="114" width="876" height="33" rx="6" fill="#F8FAFC"/>
+  <rect x="22" y="188" width="876" height="33" rx="6" fill="#F8FAFC"/>
+  <rect x="22" y="262" width="876" height="33" rx="6" fill="#F8FAFC"/>
+  <rect x="22" y="336" width="876" height="33" rx="6" fill="#F8FAFC"/>
+  <rect x="22" y="410" width="876" height="33" rx="6" fill="#F8FAFC"/>
+  <line x1="206.0" y1="110" x2="206.0" y2="445" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="206.0" y="462" text-anchor="middle" font-size="11" fill="#64748B">0%</text>
+  <line x1="349.5" y1="110" x2="349.5" y2="445" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="349.5" y="462" text-anchor="middle" font-size="11" fill="#64748B">25%</text>
+  <line x1="493.0" y1="110" x2="493.0" y2="445" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="493.0" y="462" text-anchor="middle" font-size="11" fill="#64748B">50%</text>
+  <line x1="636.5" y1="110" x2="636.5" y2="445" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="636.5" y="462" text-anchor="middle" font-size="11" fill="#64748B">75%</text>
+  <line x1="780.0" y1="110" x2="780.0" y2="445" stroke="#EA580C" stroke-width="1.2" stroke-dasharray="4,3" opacity="0.5"/>
+  <text x="780.0" y="104" text-anchor="end" font-size="10" font-weight="600" fill="#EA580C">100% SOL</text>
+  <text x="780.0" y="462" text-anchor="middle" font-size="11" fill="#64748B">100%</text>
+  <text x="194" y="134.5" text-anchor="end" font-size="12.5" font-weight="600" fill="#1E293B">Qwen2-0.5B</text>
+  <rect x="206" y="118.5" width="238.2" height="11" rx="3" fill="#EA580C"/>
+  <text x="450.2" y="127.5" font-size="10.5" font-weight="700" fill="#C2410C">41.5%</text>
+  <rect x="206" y="131.5" width="43.0" height="11" rx="3" fill="#94A3B8"/>
+  <text x="255.1" y="140.5" font-size="10.5" fill="#475569">7.5%</text>
+  <rect x="820" y="119.5" width="66" height="22" rx="11" fill="#FFF7ED" stroke="#FDBA74" stroke-width="1"/>
+  <text x="853" y="134.5" text-anchor="middle" font-size="11.5" font-weight="700" fill="#C2410C">5.57&#215;</text>
+  <text x="194" y="171.5" text-anchor="end" font-size="12.5" font-weight="600" fill="#1E293B">DeepSeek-V3-DRAFT-0.6B</text>
+  <rect x="206" y="155.5" width="255.4" height="11" rx="3" fill="#EA580C"/>
+  <text x="467.4" y="164.5" font-size="10.5" font-weight="700" fill="#C2410C">44.5%</text>
+  <rect x="206" y="168.5" width="45.9" height="11" rx="3" fill="#94A3B8"/>
+  <text x="257.9" y="177.5" font-size="10.5" fill="#475569">8.0%</text>
+  <rect x="820" y="156.5" width="66" height="22" rx="11" fill="#FFF7ED" stroke="#FDBA74" stroke-width="1"/>
+  <text x="853" y="171.5" text-anchor="middle" font-size="11.5" font-weight="700" fill="#C2410C">5.58&#215;</text>
+  <text x="194" y="208.5" text-anchor="end" font-size="12.5" font-weight="600" fill="#1E293B">Llama-3.2-1B-Instruct</text>
+  <rect x="206" y="192.5" width="428.8" height="11" rx="3" fill="#EA580C"/>
+  <text x="640.8" y="201.5" font-size="10.5" font-weight="700" fill="#C2410C">74.7%</text>
+  <rect x="206" y="205.5" width="343.3" height="11" rx="3" fill="#94A3B8"/>
+  <text x="555.3" y="214.5" font-size="10.5" fill="#475569">59.8%</text>
+  <rect x="820" y="193.5" width="66" height="22" rx="11" fill="#FFF7ED" stroke="#FDBA74" stroke-width="1"/>
+  <text x="853" y="208.5" text-anchor="middle" font-size="11.5" font-weight="700" fill="#C2410C">1.25&#215;</text>
+  <text x="194" y="245.5" text-anchor="end" font-size="12.5" font-weight="600" fill="#1E293B">SmolLM-1.7B*</text>
+  <rect x="206" y="229.5" width="465.5" height="11" rx="3" fill="#EA580C"/>
+  <text x="677.5" y="238.5" font-size="10.5" font-weight="700" fill="#C2410C">81.1%</text>
+  <rect x="206" y="242.5" width="367.4" height="11" rx="3" fill="#94A3B8"/>
+  <text x="579.4" y="251.5" font-size="10.5" fill="#475569">64.0%</text>
+  <rect x="820" y="230.5" width="66" height="22" rx="11" fill="#FFF7ED" stroke="#FDBA74" stroke-width="1"/>
+  <text x="853" y="245.5" text-anchor="middle" font-size="11.5" font-weight="700" fill="#C2410C">1.27&#215;</text>
+  <text x="194" y="282.5" text-anchor="end" font-size="12.5" font-weight="600" fill="#1E293B">gemma-2b</text>
+  <rect x="206" y="266.5" width="405.2" height="11" rx="3" fill="#EA580C"/>
+  <text x="617.2" y="275.5" font-size="10.5" font-weight="700" fill="#C2410C">70.6%</text>
+  <rect x="206" y="279.5" width="308.2" height="11" rx="3" fill="#94A3B8"/>
+  <text x="520.2" y="288.5" font-size="10.5" fill="#475569">53.7%</text>
+  <rect x="820" y="267.5" width="66" height="22" rx="11" fill="#FFF7ED" stroke="#FDBA74" stroke-width="1"/>
+  <text x="853" y="282.5" text-anchor="middle" font-size="11.5" font-weight="700" fill="#C2410C">1.31&#215;</text>
+  <text x="194" y="319.5" text-anchor="end" font-size="12.5" font-weight="600" fill="#1E293B">Qwen3-4B</text>
+  <rect x="206" y="303.5" width="475.3" height="11" rx="3" fill="#EA580C"/>
+  <text x="687.3" y="312.5" font-size="10.5" font-weight="700" fill="#C2410C">82.8%</text>
+  <rect x="206" y="316.5" width="407.0" height="11" rx="3" fill="#94A3B8"/>
+  <text x="619.0" y="325.5" font-size="10.5" fill="#475569">70.9%</text>
+  <rect x="820" y="304.5" width="66" height="22" rx="11" fill="#FFF7ED" stroke="#FDBA74" stroke-width="1"/>
+  <text x="853" y="319.5" text-anchor="middle" font-size="11.5" font-weight="700" fill="#C2410C">1.17&#215;</text>
+  <text x="194" y="356.5" text-anchor="end" font-size="12.5" font-weight="600" fill="#1E293B">Llama-3.1-8B-Instruct</text>
+  <rect x="206" y="340.5" width="517.7" height="11" rx="3" fill="#EA580C"/>
+  <text x="729.7" y="349.5" font-size="10.5" font-weight="700" fill="#C2410C">90.2%</text>
+  <rect x="206" y="353.5" width="454.6" height="11" rx="3" fill="#94A3B8"/>
+  <text x="666.6" y="362.5" font-size="10.5" fill="#475569">79.2%</text>
+  <rect x="820" y="341.5" width="66" height="22" rx="11" fill="#FFF7ED" stroke="#FDBA74" stroke-width="1"/>
+  <text x="853" y="356.5" text-anchor="middle" font-size="11.5" font-weight="700" fill="#C2410C">1.14&#215;</text>
+  <text x="194" y="393.5" text-anchor="end" font-size="12.5" font-weight="600" fill="#1E293B">Qwen3-8B</text>
+  <rect x="206" y="377.5" width="511.4" height="11" rx="3" fill="#EA580C"/>
+  <text x="723.4" y="386.5" font-size="10.5" font-weight="700" fill="#C2410C">89.1%</text>
+  <rect x="206" y="390.5" width="448.3" height="11" rx="3" fill="#94A3B8"/>
+  <text x="660.3" y="399.5" font-size="10.5" fill="#475569">78.1%</text>
+  <rect x="820" y="378.5" width="66" height="22" rx="11" fill="#FFF7ED" stroke="#FDBA74" stroke-width="1"/>
+  <text x="853" y="393.5" text-anchor="middle" font-size="11.5" font-weight="700" fill="#C2410C">1.14&#215;</text>
+  <text x="194" y="430.5" text-anchor="end" font-size="12.5" font-weight="600" fill="#1E293B">Qwen3-14B</text>
+  <rect x="206" y="414.5" width="513.2" height="11" rx="3" fill="#EA580C"/>
+  <text x="725.2" y="423.5" font-size="10.5" font-weight="700" fill="#C2410C">89.4%</text>
+  <rect x="206" y="427.5" width="97.6" height="11" rx="3" fill="#94A3B8"/>
+  <text x="309.6" y="436.5" font-size="10.5" fill="#475569">17.0%</text>
+  <rect x="820" y="415.5" width="66" height="22" rx="11" fill="#FFF7ED" stroke="#FDBA74" stroke-width="1"/>
+  <text x="853" y="430.5" text-anchor="middle" font-size="11.5" font-weight="700" fill="#C2410C">5.25&#215;</text>
+  <text x="36" y="479" font-size="11" fill="#64748B">*SmolLM-1.7B measured at ctx=1920 (max_position_embeddings=2048). Peak B=32 SOL reaches 90.2% on Llama-3.1-8B-Instruct.</text>
+</svg>

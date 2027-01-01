@@ -52,11 +52,33 @@ Strict megakernel compilation is the default (`fallback="error"`). Pass `backend
 
 ## Performance Showcase
 
-Measured with [benchmarks/backend_compare.py](benchmarks/backend_compare.py) on an **NVIDIA H200 (132 SMs, BF16, PyTorch 2.14.1+cu130)** at commit `4270a0c`, running unmodified Hugging Face models with `StaticCache` (`cudnn_sdp_enabled: true`, `cudagraph_skips: 0` on all reported cells).
+Measured with [benchmarks/backend_compare.py](benchmarks/backend_compare.py) on an **NVIDIA H200 (132 SMs, BF16, PyTorch 2.14.1+cu130)** at commit `4270a0c`, running unmodified Hugging Face models with `StaticCache` (`cudnn_sdp_enabled: true`, `cudagraph_skips: 0` on all reported cells). Each comparison picks **each backend's fastest of `sdpa` vs `flex_attention`** (MegaBake: **1 kernel/call**; Inductor: **220–1,028 kernels/call**). Full logs live in [artifacts/backend_compare/](artifacts/backend_compare/).
 
-Each cell reports `pipelined_call_us (% SOL)` from **each backend's fastest of `sdpa` vs `flex_attention`**, comparing MegaBake (**1 kernel/call**, `mode="max-autotune"`) against Inductor (`max-autotune` + CUDA graphs + PDL, **220–1,028 kernels/call**). Full `kernel_time_us`, attention choices, and 16-step FP32 `decode_check` logs live in [artifacts/backend_compare/](artifacts/backend_compare/).
+<p align="center">
+  <img src="assets/bench_sol_models.svg" width="880" alt="H200 Memory-Bandwidth Utilization: MegaBake vs Inductor" />
+</p>
 
-### Single-Request Decode (`B=1`, BF16, NVIDIA H200)
+<p align="center">
+  <img src="assets/bench_sol_models_b32.svg" width="880" alt="Batched Decode H200 Memory-Bandwidth Utilization (B=32): MegaBake vs Inductor" />
+</p>
+
+### Highlights (`ctx=4096`*, BF16, NVIDIA H200)
+
+| Model | `B=1` Inductor | `B=1` MegaBake (1 Kernel) | `B=1` Speedup | `B=32` Speedup |
+| --- | --- | --- | --- | --- |
+| `Llama-3.2-1B-Instruct` | `1,223.5 µs (47.1%)` | `921.5 µs (62.5%)` | **1.33×** | **1.25×** |
+| `gemma-2b`‡ | `2,031.8 µs (55.4%)` | `1,683.3 µs (66.8%)` | **1.21×** | **1.31×** |
+| `Qwen3-4B`† | `3,481.0 µs (54.9%)` | `2,812.9 µs (68.0%)` | **1.24×** | **1.17×** |
+| `Llama-3.1-8B-Instruct`† | `5,064.5 µs (72.4%)` | `4,184.2 µs (87.7%)` | **1.21×** | **1.14×** |
+| `Qwen3-8B`† | `5,092.8 µs (73.7%)` | `4,347.8 µs (86.4%)` | **1.17×** | **1.14×** |
+| `Qwen3-14B`† | `9,675.3 µs (69.0%)` | `7,336.4 µs (91.0%)` | **1.32×** | **5.25×**§ |
+| `Qwen3.8-27B` *(hybrid)*† | `16,420.2 µs (73.2%)` | `14,461.7 µs (83.1%)` | **1.14×** | **1.08×** |
+| `llama-30b`\*† | `16,805.4 µs (89.6%)` | `15,997.5 µs (94.1%)` | **1.05×** | `OOM` |
+
+<sub>Peak `B=1` utilization reaches **95.2% SOL** on `Qwen3-14B` (`ctx=16`). \* `llama-30b` measured at `ctx=1920` (`max_position_embeddings=2048`). Expand the full sweeps below for all 12 models and footnotes.</sub>
+
+<details>
+<summary><strong>Full Single-Request Sweep (B=1, 12 models × 3 contexts)</strong></summary>
 
 | Model | Inductor Best (`16` / `1024` / `4096`) | MegaBake (1 Kernel: `16` / `1024` / `4096`) | Speedup (`16` / `1024` / `4096`) |
 | --- | --- | --- | --- |
@@ -73,7 +95,10 @@ Each cell reports `pipelined_call_us (% SOL)` from **each backend's fastest of `
 | `Qwen3.8-27B` *(hybrid)*† | `16`: `14,930.9 µs (80.1%)`<br>`1024`: `15,765.1 µs (76.0%)`<br>`4096`: `16,420.2 µs (73.2%)` | `16`: `14,387.9 µs (83.1%)`<br>`1024`: `14,367.3 µs (83.3%)`<br>`4096`: `14,461.7 µs (83.1%)` | **1.04×**<br>**1.10×**<br>**1.14×** |
 | `llama-30b`\*† | `16`: `16,685.3 µs (86.2%)`<br>`1024`: `16,851.9 µs (87.5%)`<br>`1920`: `16,805.4 µs (89.6%)` | `16`: `15,797.3 µs (91.1%)`<br>`1024`: `15,611.5 µs (94.4%)`<br>`1920`: `15,997.5 µs (94.1%)` | **1.06×**<br>**1.08×**<br>**1.05×** |
 
-### Batched Decode (`B=32`, BF16, NVIDIA H200)
+</details>
+
+<details>
+<summary><strong>Full Batched Sweep (B=32, 12 models × 3 contexts)</strong></summary>
 
 | Model | Inductor Best (`16` / `1024` / `4096`) | MegaBake (1 Kernel: `16` / `1024` / `4096`) | Speedup (`16` / `1024` / `4096`) |
 | --- | --- | --- | --- |
@@ -92,9 +117,15 @@ Each cell reports `pipelined_call_us (% SOL)` from **each backend's fastest of `
 
 <sub>\* `max_position_embeddings=2048`, so the longest measured context is `1920`. † FP32 `decode_check` skipped (`--check-steps 0`) where an FP32 reference copy of the model or KV cache exceeds 141 GB H200 VRAM (`Qwen3.8-27B` ran `sdpa` only; `llama-30b`, `Qwen3-14B` `B=32`, and `B=32 ctx=4096` cells on `Qwen3-4B`/`Llama-3.1-8B`/`Qwen3-8B` verify against BF16 eager). ‡ Cells where the 16-step random-cache BF16 teacher-forced check slightly exceeded its limit while staying close to eager: `B=1 ctx=1024` (`Qwen3-4B` Inductor `flex` `slot=0.236` vs `0.216`; `Qwen3-14B` MegaBake `sdpa` `slot=0.413` vs `0.208` / `flex` `0.351` vs `0.294`) and `B=32 ctx=4096` (`gemma-2b` Inductor `flex` flipped 3 greedy tokens; MegaBake `sdpa` passed). § On `Llama-3.2-1B-Instruct` (`B=32, ctx=16`), both backends tripped greedy flips on `flex_attention`, so passing `sdpa` is shown. On `Qwen3-14B` (`B=32, ctx=4096`), MegaBake `flex_attention` OOM'd by 0.1 GiB during compile-time verification (showing `sdpa` for both backends); on `llama-30b` (`B=32`), `StaticCache` itself OOM'd on the 141 GB H200. `reflection/Beam-1.0-501B-A23B-DFlash2` from the website leaderboard is excluded because `AutoModelForCausalLM` mis-maps its custom draft architecture to `Qwen3ForCausalLM` with missing weights.</sub>
 
+</details>
+
 ### Comparison vs. Hand-Written Llama-3.2-1B Baselines (`B=1`, BF16, NVIDIA H200)
 
 Hand-crafting a megakernel for a single `B=1` model is a rite of passage, and we have huge respect for [HazyResearch `mk_llama`](https://github.com/HazyResearch/megakernels) and [`msaroufim` CUDA Graphs + PDL](https://github.com/msaroufim/megakernels-vs-cuda-graphs) for showing what is possible. Still, a general compiler should not get outrun by hand-written C++ for long: compiling unmodified Hugging Face `transformers` into 1 kernel, MegaBake stays within `52 µs` at `ctx=16` and pulls ahead by **1.4×–7.5×** from `ctx=1024` to `16384`, without hardcoding `B=1`, Llama-1B, or writing a single line of model-specific CUDA. Full logs on `meta-llama/Llama-3.2-1B-Instruct` (`B=1`, BF16, NVIDIA H200) live in [artifacts/backend_compare/llama32_1b_handwritten_compare.json](artifacts/backend_compare/llama32_1b_handwritten_compare.json).
+
+<p align="center">
+  <img src="assets/bench_ctx_scaling.svg" width="880" alt="Context-Length Scaling on Llama-3.2-1B-Instruct" />
+</p>
 
 | Implementation | Scope / Kernels | `ctx=16` | `ctx=1024` | `ctx=4096` | `ctx=8192` | `ctx=16384` |
 | --- | --- | --- | --- | --- | --- | --- |

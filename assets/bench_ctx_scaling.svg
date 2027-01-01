@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 448" width="920" height="448" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <rect x="1" y="1" width="918" height="446" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="36" y="40" font-size="18" font-weight="700" fill="#0F172A">Context-Length Scaling on Llama-3.2-1B-Instruct (B=1, BF16, H200)</text>
+  <text x="36" y="61" font-size="12.5" fill="#64748B">Lower is better (log scale, us/token). MegaBake compiles unmodified transformers into 1 kernel.</text>
+  <line x1="36" y1="84" x2="58" y2="84" stroke="#EA580C" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="47" cy="84" r="3.5" fill="#EA580C"/>
+  <text x="65" y="88" font-size="11.5" font-weight="600" fill="#334155">MegaBake (1 kernel, GPU)</text>
+  <line x1="234" y1="84" x2="256" y2="84" stroke="#64748B" stroke-width="2.2" stroke-dasharray="5,3"/>
+  <text x="263" y="88" font-size="11.5" fill="#475569">Inductor (220+ kernels)</text>
+  <line x1="414" y1="84" x2="436" y2="84" stroke="#2563EB" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="425" cy="84" r="3.2" fill="#2563EB"/>
+  <text x="443" y="88" font-size="11.5" fill="#475569">HazyResearch mk_llama (B=1)</text>
+  <line x1="636" y1="84" x2="658" y2="84" stroke="#9333EA" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="647" cy="84" r="3.2" fill="#9333EA"/>
+  <text x="665" y="88" font-size="11.5" fill="#475569">msaroufim CG+PDL (B=1)</text>
+  <rect x="82" y="118" width="678" height="258" fill="#FAFBFC"/>
+  <line x1="82" y1="376.0" x2="760" y2="376.0" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="72" y="380.0" text-anchor="end" font-size="11" fill="#64748B">500</text>
+  <line x1="82" y1="335.6" x2="760" y2="335.6" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="72" y="339.6" text-anchor="end" font-size="11" fill="#64748B">1,000</text>
+  <line x1="82" y1="295.3" x2="760" y2="295.3" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="72" y="299.3" text-anchor="end" font-size="11" fill="#64748B">2,000</text>
+  <line x1="82" y1="241.9" x2="760" y2="241.9" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="72" y="245.9" text-anchor="end" font-size="11" fill="#64748B">5,000</text>
+  <line x1="82" y1="201.6" x2="760" y2="201.6" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="72" y="205.6" text-anchor="end" font-size="11" fill="#64748B">10,000</text>
+  <line x1="82" y1="137.6" x2="760" y2="137.6" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="72" y="141.6" text-anchor="end" font-size="11" fill="#64748B">30,000</text>
+  <line x1="118" y1="118" x2="118" y2="376" stroke="#F1F5F9" stroke-width="1"/>
+  <text x="118" y="395" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569">16</text>
+  <line x1="274" y1="118" x2="274" y2="376" stroke="#F1F5F9" stroke-width="1"/>
+  <text x="274" y="395" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569">1,024</text>
+  <line x1="430" y1="118" x2="430" y2="376" stroke="#F1F5F9" stroke-width="1"/>
+  <text x="430" y="395" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569">4,096</text>
+  <line x1="586" y1="118" x2="586" y2="376" stroke="#F1F5F9" stroke-width="1"/>
+  <text x="586" y="395" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569">8,192</text>
+  <line x1="742" y1="118" x2="742" y2="376" stroke="#F1F5F9" stroke-width="1"/>
+  <text x="742" y="395" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569">16,384</text>
+  <line x1="82" y1="376" x2="760" y2="376" stroke="#CBD5E1" stroke-width="1.2"/>
+  <line x1="82" y1="118" x2="82" y2="376" stroke="#CBD5E1" stroke-width="1.2"/>
+  <text x="421.0" y="414" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569">Context Length (tokens)</text>
+  <text x="24" y="247.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569" transform="rotate(-90 24 247.0)">Latency (us/token)</text>
+  <polyline points="118.0,351.6 274.0,329.8 430.0,179.8 586.0,139.8" fill="none" stroke="#9333EA" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <line x1="586.0" y1="139.8" x2="742" y2="123.8" stroke="#9333EA" stroke-width="2" stroke-dasharray="4,4" opacity="0.7"/>
+  <polyline points="118.0,355.4 274.0,326.8 430.0,281.5 586.0,249.9 742.0,214.5" fill="none" stroke="#2563EB" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <polyline points="118.0,334.4 274.0,327.7 430.0,323.9 586.0,324.7 742.0,315.1" fill="none" stroke="#64748B" stroke-width="2.2" stroke-dasharray="6,4" stroke-linejoin="round"/>
+  <polyline points="118.0,350.8 274.0,347.1 430.0,342.5 586.0,338.9 742.0,332.0" fill="none" stroke="#EA580C" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="118.0" cy="351.6" r="4.2" fill="#9333EA" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="274.0" cy="329.8" r="4.2" fill="#9333EA" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="430.0" cy="179.8" r="4.2" fill="#9333EA" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="586.0" cy="139.8" r="4.2" fill="#9333EA" stroke="#FFFFFF" stroke-width="1.5"/>
+  <line x1="736.5" y1="118.3" x2="747.5" y2="129.3" stroke="#DC2626" stroke-width="2.6" stroke-linecap="round"/>
+  <line x1="747.5" y1="118.3" x2="736.5" y2="129.3" stroke="#DC2626" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="118.0" cy="355.4" r="4.2" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="274.0" cy="326.8" r="4.2" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="430.0" cy="281.5" r="4.2" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="586.0" cy="249.9" r="4.2" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="742.0" cy="214.5" r="4.2" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.5"/>
+  <rect x="114.7" y="331.1" width="6.6" height="6.6" rx="1.2" fill="#64748B" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="270.7" y="324.4" width="6.6" height="6.6" rx="1.2" fill="#64748B" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="426.7" y="320.6" width="6.6" height="6.6" rx="1.2" fill="#64748B" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="582.7" y="321.4" width="6.6" height="6.6" rx="1.2" fill="#64748B" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="738.7" y="311.8" width="6.6" height="6.6" rx="1.2" fill="#64748B" stroke="#FFFFFF" stroke-width="1"/>
+  <circle cx="118.0" cy="350.8" r="4.8" fill="#EA580C" stroke="#FFFFFF" stroke-width="1.8"/>
+  <circle cx="274.0" cy="347.1" r="4.8" fill="#EA580C" stroke="#FFFFFF" stroke-width="1.8"/>
+  <circle cx="430.0" cy="342.5" r="4.8" fill="#EA580C" stroke="#FFFFFF" stroke-width="1.8"/>
+  <circle cx="586.0" cy="338.9" r="4.8" fill="#EA580C" stroke="#FFFFFF" stroke-width="1.8"/>
+  <circle cx="742.0" cy="332.0" r="4.8" fill="#EA580C" stroke="#FFFFFF" stroke-width="1.8"/>
+  <text x="118" y="324.4" text-anchor="middle" font-size="10" fill="#475569">1,021</text>
+  <text x="109" y="352.8" text-anchor="end" font-size="10" font-weight="700" fill="#C2410C">771</text>
+  <text x="118" y="370.4" text-anchor="middle" font-size="10" font-weight="600" fill="#1D4ED8">712</text>
+  <text x="274" y="363.1" text-anchor="middle" font-size="10" font-weight="700" fill="#C2410C">821</text>
+  <text x="430" y="169.8" text-anchor="middle" font-size="10" font-weight="600" fill="#7E22CE">14,539</text>
+  <text x="430" y="271.5" text-anchor="middle" font-size="10" font-weight="600" fill="#1D4ED8">2,535</text>
+  <text x="430" y="358.5" text-anchor="middle" font-size="10" font-weight="700" fill="#C2410C">888</text>
+  <text x="586" y="130.8" text-anchor="middle" font-size="10" font-weight="600" fill="#7E22CE">28,861</text>
+  <text x="586" y="239.9" text-anchor="middle" font-size="10" font-weight="600" fill="#1D4ED8">4,357</text>
+  <text x="586" y="354.9" text-anchor="middle" font-size="10" font-weight="700" fill="#C2410C">946</text>
+  <text x="770" y="122.8" font-size="11" font-weight="700" fill="#DC2626">Fails at 16k</text>
+  <text x="770" y="135.8" font-size="9.5" fill="#991B1B">(Triton numel limit)</text>
+  <text x="770" y="215.5" font-size="11" font-weight="700" fill="#1D4ED8">8,006 us</text>
+  <text x="770" y="228.5" font-size="9.5" fill="#475569">HazyResearch</text>
+  <text x="770" y="313.1" font-size="11" font-weight="600" fill="#475569">1,423 us</text>
+  <text x="770" y="325.1" font-size="9.5" fill="#64748B">Inductor</text>
+  <text x="770" y="342.0" font-size="11.5" font-weight="700" fill="#C2410C">1,065 us</text>
+  <text x="770" y="355.0" font-size="9.5" font-weight="600" fill="#EA580C">MegaBake (7.5&#215; vs Hazy)</text>
+  <text x="36" y="434" font-size="10.5" fill="#64748B">MegaBake shows GPU kernel time (full logits, 1 kernel); HazyResearch, msaroufim, and Inductor show pipelined us/token (mk_llama matches within 5 us).</text>
+</svg>
