@@ -194,22 +194,27 @@ def generate_ctx_scaling_chart(out_path: Path) -> None:
     contexts = [16, 1024, 4096, 8192, 16384]
 
     width, height = 920, 448
-    plot_x0, plot_x1 = 82, 760
-    plot_y0, plot_y1 = 118, 376
+    plot_x0, plot_x1 = 82, 756
+    top_y0, top_y1 = 118.0, 204.0  # log10 2,000..35,000 us
+    brk_y0, brk_y1 = 204.0, 216.0  # explicit axis break strip
+    bot_y0, bot_y1 = 216.0, 376.0  # linear 500..1,700 us
     xs = [118 + i * 156 for i in range(len(contexts))]  # 118, 274, 430, 586, 742
 
-    y_min_log = math.log10(500.0)
-    y_max_log = math.log10(42000.0)
+    log_min = math.log10(2000.0)
+    log_max = math.log10(35000.0)
 
     def y_pos(val: float) -> float:
-        frac = (math.log10(val) - y_min_log) / (y_max_log - y_min_log)
-        return plot_y1 - frac * (plot_y1 - plot_y0)
+        if val <= 1700.0:
+            frac = (val - 500.0) / (1700.0 - 500.0)
+            return bot_y1 - frac * (bot_y1 - bot_y0)
+        frac = (math.log10(val) - log_min) / (log_max - log_min)
+        return top_y1 - frac * (top_y1 - top_y0)
 
     mb_vals = [float(data["megabake_full_logits_best"][str(c)]["kernel_time_us"]) for c in contexts]
     ind_vals = [float(data["inductor_full_logits_best"][str(c)]["pipelined_us"]) for c in contexts]
     hazy_vals = [float(data["hazy_graphed"][str(c)]["pipelined_us"]) for c in contexts]
     ms_vals = [
-        float(data["msaroufim_cudagraph_pdl"][str(c)]["pipelined_us"])
+        float(data["handwritten_cudagraph_pdl"][str(c)]["pipelined_us"])
         for c in (16, 1024, 4096, 8192)
     ]
     hazy_over_mb = hazy_vals[-1] / mb_vals[-1]
@@ -221,7 +226,8 @@ def generate_ctx_scaling_chart(out_path: Path) -> None:
     ind_pts = [(xs[i], y_pos(ind_vals[i])) for i in range(len(contexts))]
     hazy_pts = [(xs[i], y_pos(hazy_vals[i])) for i in range(len(contexts))]
     ms_pts = [(xs[i], y_pos(ms_vals[i])) for i in range(len(ms_vals))]
-    ms_fail_x, ms_fail_y = xs[-1], y_pos(38000.0)
+    ms_fail_x, ms_fail_y = xs[-1], y_pos(35000.0)
+    gap_polygon = polyline(mb_pts + list(reversed(ind_pts)))
 
     lines: list[str] = [
         (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
@@ -231,8 +237,8 @@ def generate_ctx_scaling_chart(out_path: Path) -> None:
         ('  <text x="36" y="40" font-size="18" font-weight="700" fill="#0F172A">'
         "Context-Length Scaling on Llama-3.2-1B-Instruct (B=1, BF16, H200)</text>"),
         ('  <text x="36" y="61" font-size="12.5" fill="#64748B">'
-        "Lower is better (log scale, us/token). MegaBake compiles unmodified "
-        "transformers into 1 kernel.</text>"),
+        "Lower is better (us/token; linear 500-1,700 us below break, log scale above). "
+        "MegaBake compiles unmodified transformers into 1 kernel.</text>"),
         # Legend row
         ('  <line x1="36" y1="84" x2="58" y2="84" stroke="#EA580C" stroke-width="3" '
         'stroke-linecap="round"/>'),
@@ -252,14 +258,16 @@ def generate_ctx_scaling_chart(out_path: Path) -> None:
         'stroke-linecap="round"/>'),
         '  <circle cx="647" cy="84" r="3.2" fill="#9333EA"/>',
         ('  <text x="665" y="88" font-size="11.5" fill="#475569">'
-        "msaroufim CG+PDL (B=1)</text>"),
-        # Subtle plot background
-        (f'  <rect x="{plot_x0}" y="{plot_y0}" width="{plot_x1 - plot_x0}" '
-        f'height="{plot_y1 - plot_y0}" fill="#FAFBFC"/>'),
+        "Hand-written CG+PDL (B=1)</text>"),
+        # Upper and lower plot band backgrounds
+        (f'  <rect x="{plot_x0}" y="{top_y0}" width="{plot_x1 - plot_x0}" '
+        f'height="{top_y1 - top_y0}" fill="#FAFBFC"/>'),
+        (f'  <rect x="{plot_x0}" y="{bot_y0}" width="{plot_x1 - plot_x0}" '
+        f'height="{bot_y1 - bot_y0}" fill="#FAFBFC"/>'),
     ]
 
-    # Horizontal log-scale gridlines
-    for tick in (500, 1000, 2000, 5000, 10000, 30000):
+    # Upper band gridlines (log scale: 2,000..30,000 us)
+    for tick in (2000, 5000, 10000, 30000):
         ty = y_pos(float(tick))
         lines.append(
             f'  <line x1="{plot_x0}" y1="{ty:.1f}" x2="{plot_x1}" y2="{ty:.1f}" '
@@ -267,35 +275,69 @@ def generate_ctx_scaling_chart(out_path: Path) -> None:
         )
         lines.append(
             f'  <text x="{plot_x0 - 10}" y="{ty + 4:.1f}" text-anchor="end" '
-            f'font-size="11" fill="#64748B">{tick:,}</text>'
+            f'font-size="10.5" fill="#64748B">{tick:,}</text>'
+        )
+
+    # Lower band gridlines (linear: 500..1,700 us)
+    for tick in (500, 800, 1100, 1400, 1700):
+        ty = y_pos(float(tick))
+        lines.append(
+            f'  <line x1="{plot_x0}" y1="{ty:.1f}" x2="{plot_x1}" y2="{ty:.1f}" '
+            'stroke="#E2E8F0" stroke-width="1"/>'
+        )
+        lines.append(
+            f'  <text x="{plot_x0 - 10}" y="{ty + 4:.1f}" text-anchor="end" '
+            f'font-size="10.5" fill="#64748B">{tick:,}</text>'
         )
 
     # Vertical guide lines + X tick labels
     for i, ctx in enumerate(contexts):
         tx = xs[i]
         lines.append(
-            f'  <line x1="{tx}" y1="{plot_y0}" x2="{tx}" y2="{plot_y1}" '
+            f'  <line x1="{tx}" y1="{top_y0}" x2="{tx}" y2="{bot_y1}" '
             'stroke="#F1F5F9" stroke-width="1"/>'
         )
         lines.append(
-            f'  <text x="{tx}" y="{plot_y1 + 19}" text-anchor="middle" '
+            f'  <text x="{tx}" y="{bot_y1 + 19}" text-anchor="middle" '
             f'font-size="11.5" font-weight="600" fill="#475569">{ctx:,}</text>'
         )
 
-    # Axis borders & labels
+    # White break strip + subtle dashed separator + diagonal // marks on Y axis
     lines.extend(
         [
-            (f'  <line x1="{plot_x0}" y1="{plot_y1}" x2="{plot_x1}" y2="{plot_y1}" '
+            (f'  <rect x="{plot_x0 - 1}" y="{brk_y0}" width="{plot_x1 - plot_x0 + 2}" '
+            f'height="{brk_y1 - brk_y0}" fill="#FFFFFF"/>'),
+            (f'  <line x1="{plot_x0}" y1="{(brk_y0 + brk_y1) / 2:.1f}" '
+            f'x2="{plot_x1}" y2="{(brk_y0 + brk_y1) / 2:.1f}" '
+            'stroke="#CBD5E1" stroke-width="1" stroke-dasharray="4,4"/>'),
+            # Axis borders
+            (f'  <line x1="{plot_x0}" y1="{bot_y1}" x2="{plot_x1}" y2="{bot_y1}" '
             'stroke="#CBD5E1" stroke-width="1.2"/>'),
-            (f'  <line x1="{plot_x0}" y1="{plot_y0}" x2="{plot_x0}" y2="{plot_y1}" '
+            (f'  <line x1="{plot_x0}" y1="{top_y0}" x2="{plot_x0}" y2="{brk_y0}" '
             'stroke="#CBD5E1" stroke-width="1.2"/>'),
-            (f'  <text x="{(plot_x0 + plot_x1) / 2:.1f}" y="{plot_y1 + 38}" '
+            (f'  <line x1="{plot_x0}" y1="{brk_y1}" x2="{plot_x0}" y2="{bot_y1}" '
+            'stroke="#CBD5E1" stroke-width="1.2"/>'),
+            # Diagonal // break ticks on left Y axis
+            (f'  <line x1="{plot_x0 - 5}" y1="{brk_y0 + 3:.1f}" '
+            f'x2="{plot_x0 + 5}" y2="{brk_y0 - 2:.1f}" stroke="#64748B" '
+            'stroke-width="1.5" stroke-linecap="round"/>'),
+            (f'  <line x1="{plot_x0 - 5}" y1="{brk_y1 + 2:.1f}" '
+            f'x2="{plot_x0 + 5}" y2="{brk_y1 - 3:.1f}" stroke="#64748B" '
+            'stroke-width="1.5" stroke-linecap="round"/>'),
+            # Axis titles
+            (f'  <text x="{(plot_x0 + plot_x1) / 2:.1f}" y="{bot_y1 + 38}" '
             'text-anchor="middle" font-size="11.5" font-weight="600" fill="#475569">'
             "Context Length (tokens)</text>"),
-            (f'  <text x="24" y="{(plot_y0 + plot_y1) / 2:.1f}" text-anchor="middle" '
+            (f'  <text x="24" y="{(top_y0 + bot_y1) / 2:.1f}" text-anchor="middle" '
             f'font-size="11.5" font-weight="600" fill="#475569" '
-            f'transform="rotate(-90 24 {(plot_y0 + plot_y1) / 2:.1f})">Latency (us/token)</text>'),
+            f'transform="rotate(-90 24 {(top_y0 + bot_y1) / 2:.1f})">'
+            "Latency (us/token)</text>"),
         ]
+    )
+
+    # Subtle shaded band highlighting MegaBake's lead over Inductor
+    lines.append(
+        f'  <polygon points="{gap_polygon}" fill="#EA580C" fill-opacity="0.09"/>'
     )
 
     # Series lines
@@ -321,7 +363,7 @@ def generate_ctx_scaling_chart(out_path: Path) -> None:
             f'  <circle cx="{px:.1f}" cy="{py:.1f}" r="4.2" fill="#9333EA" '
             'stroke="#FFFFFF" stroke-width="1.5"/>'
         )
-    # Red X for msaroufim failure at ctx=16384
+    # Red X for hand-written CG+PDL failure at ctx=16384
     lines.extend(
         [
             (f'  <line x1="{ms_fail_x - 5.5}" y1="{ms_fail_y - 5.5:.1f}" '
@@ -354,43 +396,49 @@ def generate_ctx_scaling_chart(out_path: Path) -> None:
             # ctx=16
             (f'  <text x="{ind_pts[0][0]}" y="{ind_pts[0][1] - 10:.1f}" text-anchor="middle" '
             f'font-size="10" fill="#475569">{ind_vals[0]:,.0f}</text>'),
-            (f'  <text x="{mb_pts[0][0] - 9}" y="{mb_pts[0][1] + 2:.1f}" text-anchor="end" '
+            (f'  <text x="{mb_pts[0][0] - 9}" y="{mb_pts[0][1] + 3:.1f}" text-anchor="end" '
             f'font-size="10" font-weight="700" fill="#C2410C">{mb_vals[0]:,.0f}</text>'),
             (f'  <text x="{hazy_pts[0][0]}" y="{hazy_pts[0][1] + 15:.1f}" text-anchor="middle" '
             f'font-size="10" font-weight="600" fill="#1D4ED8">{hazy_vals[0]:,.0f}</text>'),
-            # ctx=1024 (MegaBake clearly separated below)
+            # ctx=1024
+            (f'  <text x="{ind_pts[1][0]}" y="{hazy_pts[1][1] - 10:.1f}" text-anchor="middle" '
+            f'font-size="10" fill="#475569">{ind_vals[1]:,.0f}</text>'),
             (f'  <text x="{mb_pts[1][0]}" y="{mb_pts[1][1] + 16:.1f}" text-anchor="middle" '
             f'font-size="10" font-weight="700" fill="#C2410C">{mb_vals[1]:,.0f}</text>'),
             # ctx=4096
-            (f'  <text x="{ms_pts[2][0]}" y="{ms_pts[2][1] - 10:.1f}" text-anchor="middle" '
+            (f'  <text x="{ms_pts[2][0]}" y="{ms_pts[2][1] - 9:.1f}" text-anchor="middle" '
             f'font-size="10" font-weight="600" fill="#7E22CE">{ms_vals[2]:,.0f}</text>'),
-            (f'  <text x="{hazy_pts[2][0]}" y="{hazy_pts[2][1] - 10:.1f}" text-anchor="middle" '
+            (f'  <text x="{hazy_pts[2][0]}" y="{hazy_pts[2][1] - 9:.1f}" text-anchor="middle" '
             f'font-size="10" font-weight="600" fill="#1D4ED8">{hazy_vals[2]:,.0f}</text>'),
+            (f'  <text x="{ind_pts[2][0]}" y="{ind_pts[2][1] - 10:.1f}" text-anchor="middle" '
+            f'font-size="10" fill="#475569">{ind_vals[2]:,.0f}</text>'),
             (f'  <text x="{mb_pts[2][0]}" y="{mb_pts[2][1] + 16:.1f}" text-anchor="middle" '
             f'font-size="10" font-weight="700" fill="#C2410C">{mb_vals[2]:,.0f}</text>'),
             # ctx=8192
-            (f'  <text x="{ms_pts[3][0]}" y="{ms_pts[3][1] - 9:.1f}" text-anchor="middle" '
+            (f'  <text x="{ms_pts[3][0]}" y="{ms_pts[3][1] + 15:.1f}" text-anchor="middle" '
             f'font-size="10" font-weight="600" fill="#7E22CE">{ms_vals[3]:,.0f}</text>'),
-            (f'  <text x="{hazy_pts[3][0]}" y="{hazy_pts[3][1] - 10:.1f}" text-anchor="middle" '
+            (f'  <text x="{hazy_pts[3][0]}" y="{hazy_pts[3][1] - 9:.1f}" text-anchor="middle" '
             f'font-size="10" font-weight="600" fill="#1D4ED8">{hazy_vals[3]:,.0f}</text>'),
+            (f'  <text x="{ind_pts[3][0]}" y="{ind_pts[3][1] - 10:.1f}" text-anchor="middle" '
+            f'font-size="10" fill="#475569">{ind_vals[3]:,.0f}</text>'),
             (f'  <text x="{mb_pts[3][0]}" y="{mb_pts[3][1] + 16:.1f}" text-anchor="middle" '
             f'font-size="10" font-weight="700" fill="#C2410C">{mb_vals[3]:,.0f}</text>'),
             # Right-hand callouts at ctx=16384
-            (f'  <text x="770" y="{ms_fail_y - 1:.1f}" font-size="11" font-weight="700" '
+            (f'  <text x="766" y="{ms_fail_y + 1:.1f}" font-size="11" font-weight="700" '
             'fill="#DC2626">Fails at 16k</text>'),
-            (f'  <text x="770" y="{ms_fail_y + 12:.1f}" font-size="9.5" fill="#991B1B">'
+            (f'  <text x="766" y="{ms_fail_y + 13:.1f}" font-size="9.5" fill="#991B1B">'
             "(Triton numel limit)</text>"),
-            (f'  <text x="770" y="{hazy_pts[-1][1] + 1:.1f}" font-size="11" font-weight="700" '
+            (f'  <text x="766" y="{hazy_pts[-1][1] + 1:.1f}" font-size="11" font-weight="700" '
             f'fill="#1D4ED8">{hazy_vals[-1]:,.0f} us</text>'),
-            (f'  <text x="770" y="{hazy_pts[-1][1] + 14:.1f}" font-size="9.5" fill="#475569">'
+            (f'  <text x="766" y="{hazy_pts[-1][1] + 14:.1f}" font-size="9.5" fill="#475569">'
             "HazyResearch</text>"),
-            (f'  <text x="770" y="{ind_pts[-1][1] - 2:.1f}" font-size="11" font-weight="600" '
+            (f'  <text x="766" y="{ind_pts[-1][1] - 1:.1f}" font-size="11" font-weight="600" '
             f'fill="#475569">{ind_vals[-1]:,.0f} us</text>'),
-            (f'  <text x="770" y="{ind_pts[-1][1] + 10:.1f}" font-size="9.5" fill="#64748B">'
+            (f'  <text x="766" y="{ind_pts[-1][1] + 12:.1f}" font-size="9.5" fill="#64748B">'
             "Inductor</text>"),
-            (f'  <text x="770" y="{mb_pts[-1][1] + 10:.1f}" font-size="11.5" font-weight="700" '
+            (f'  <text x="766" y="{mb_pts[-1][1] + 1:.1f}" font-size="11.5" font-weight="700" '
             f'fill="#C2410C">{mb_vals[-1]:,.0f} us</text>'),
-            (f'  <text x="770" y="{mb_pts[-1][1] + 23:.1f}" font-size="9.5" font-weight="600" '
+            (f'  <text x="766" y="{mb_pts[-1][1] + 14:.1f}" font-size="9.5" font-weight="600" '
             f'fill="#EA580C">MegaBake ({hazy_over_mb:.1f}&#215; vs Hazy)</text>'),
         ]
     )
@@ -399,7 +447,7 @@ def generate_ctx_scaling_chart(out_path: Path) -> None:
         [
             (f'  <text x="36" y="{height - 14}" font-size="10.5" fill="#64748B">'
             "MegaBake shows GPU kernel time (full logits, 1 kernel); HazyResearch, "
-            "msaroufim, and Inductor show pipelined us/token (mk_llama matches within 5 us).</text>"),
+            "hand-written CG+PDL, and Inductor show pipelined us/token (mk_llama matches within 5 us).</text>"),
             "</svg>",
         ]
     )
