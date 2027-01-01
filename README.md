@@ -92,6 +92,20 @@ Each cell reports `pipelined_call_us (% SOL)` from **each backend's fastest of `
 
 <sub>\* `max_position_embeddings=2048`, so the longest measured context is `1920`. † FP32 `decode_check` skipped (`--check-steps 0`) where an FP32 reference copy of the model or KV cache exceeds 141 GB H200 VRAM (`Qwen3.8-27B` ran `sdpa` only; `llama-30b`, `Qwen3-14B` `B=32`, and `B=32 ctx=4096` cells on `Qwen3-4B`/`Llama-3.1-8B`/`Qwen3-8B` verify against BF16 eager). ‡ Cells where the 16-step random-cache BF16 teacher-forced check slightly exceeded its limit while staying close to eager: `B=1 ctx=1024` (`Qwen3-4B` Inductor `flex` `slot=0.236` vs `0.216`; `Qwen3-14B` MegaBake `sdpa` `slot=0.413` vs `0.208` / `flex` `0.351` vs `0.294`) and `B=32 ctx=4096` (`gemma-2b` Inductor `flex` flipped 3 greedy tokens; MegaBake `sdpa` passed). § On `Llama-3.2-1B-Instruct` (`B=32, ctx=16`), both backends tripped greedy flips on `flex_attention`, so passing `sdpa` is shown. On `Qwen3-14B` (`B=32, ctx=4096`), MegaBake `flex_attention` OOM'd by 0.1 GiB during compile-time verification (showing `sdpa` for both backends); on `llama-30b` (`B=32`), `StaticCache` itself OOM'd on the 141 GB H200. `reflection/Beam-1.0-501B-A23B-DFlash2` from the website leaderboard is excluded because `AutoModelForCausalLM` mis-maps its custom draft architecture to `Qwen3ForCausalLM` with missing weights.</sub>
 
+### Comparison vs. Hand-Written Llama-3.2-1B Baselines (`B=1`, BF16, NVIDIA H200)
+
+Head-to-head pipelined `µs/token` on `meta-llama/Llama-3.2-1B-Instruct` (`B=1`, BF16, NVIDIA H200) comparing two hand-written single-model baselines ([HazyResearch `mk_llama`](https://github.com/HazyResearch/megakernels) and [`msaroufim` CUDA Graphs + PDL](https://github.com/msaroufim/megakernels-vs-cuda-graphs)) against unmodified Hugging Face `transformers` compiled with MegaBake and Inductor. Full logs live in [artifacts/backend_compare/llama32_1b_handwritten_compare.json](artifacts/backend_compare/llama32_1b_handwritten_compare.json).
+
+| Implementation | Scope / Kernels | `ctx=16` | `ctx=1024` | `ctx=4096` | `ctx=8192` | `ctx=16384` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `HazyResearch mk_llama` (graphed) | Hand-written `B=1` Llama-1B only, `2` kernels\* | `711.9 µs` | `1,163.3 µs` | `2,535.2 µs` | `4,356.6 µs` | `8,006.4 µs` |
+| `msaroufim` CUDA Graphs + PDL | Hand-written `B=1` Llama-1B only, `98` kernels | `759.9 µs` | `1,105.9 µs` | `14,538.6 µs` | `28,860.9 µs` | Fails (Triton limit)† |
+| **MegaBake (`DecodeStep`, argmax)** | Unmodified `transformers`, **`1` kernel**, general `B`/models | `767.2 µs` | **`833.5 µs`** | **`899.0 µs`** | **`966.8 µs`** | **`1,073.6 µs`** |
+| **MegaBake (full logits)** | Unmodified `transformers`, **`1` kernel**, general `B`/models | `800.0 µs` | `855.4 µs` | `921.5 µs` | `980.5 µs` | `1,096.0 µs` |
+| Inductor (full logits, `max-autotune`) | Unmodified `transformers`, `220–227` kernels, general `B`/models | `1,021.0 µs` | `1,146.9 µs` | `1,223.5 µs` | `1,207.3 µs` | `1,423.3 µs` |
+
+<sub>\* `mk_llama` counts `2` kernels/call due to `barriers.zero_()` before the kernel launch (direct ungraphed: `717.0` / `1,170.7` / `2,540.1` / `4,362.0` / `8,011.5 µs`). In this checkout's `LatencyScheduleBuilder`, `make_dag_layer` enforces `skip_attn_reduction=True` with `num_attention_partitions=1`, so attention scales linearly with context length. Both hand-written baselines hardcode `B=1` and `Llama-3.2-1B-Instruct` dimensions. † `msaroufim`'s un-tiled Triton `attend` kernel uses `tl.arange(0, next_power_of_2(pos + 1))`: it slows sharply at `ctx=4096` and `8192` and fails at `ctx=16384` with `ValueError: numel (2097152) exceeds triton maximum tensor numel (1048576)`. Full-logits MegaBake (`sdpa`) and Inductor (`sdpa` at `16`, `flex_attention` at `1024+`) values come from `backend_compare.py` with 16-step FP32 cache checks passing and `cudagraph_skips: 0`.</sub>
+
 ---
 
 ## How It Works
